@@ -211,7 +211,10 @@ export function createHcpMessageJsonSchema(): JsonSchema {
           then: {properties: {policy_control_authority: {properties: {allowed_selections: {contains: {type: "object",
             required: ["approval_policy", "approval_reviewer"], properties: {approval_policy: {const: approval_policy}, approval_reviewer: {const: approval_reviewer}}}}}}}}})))];
       getObjectProperty(getObjectProperty(payload, "policy_control_authority", "policy authority"), "allowed_selections", "allowed policies").uniqueItems = true;
-      getObjectProperty(payload, "first_turn", "session first turn").allOf = combinedImageCountRules();
+      getObjectProperty(payload, "first_turn", "session first turn").allOf = [
+        {if: {required: ["output_schema"]}, then: {properties: {mode: {const: "execute"}}}},
+        ...combinedImageCountRules(),
+      ];
     }
     if (hasMessageTypeConst(messageSchema, "harness.event")) {
       return createHarnessEventMessageSchemas(messageSchema);
@@ -236,11 +239,12 @@ export function createHcpMessageJsonSchema(): JsonSchema {
     if (hasMessageTypeConst(messageSchema, "harness.turn.send")) {
       const payload = getObjectProperty(messageSchema, "payload", "turn send");
       payload.allOf = [{if: {properties: {action: {const: "compact"}}, required: ["action"]},
-        then: {not: {anyOf: [{required: ["context"]}, {required: ["goal"]}]},
+        then: {not: {anyOf: [{required: ["context"]}, {required: ["goal"]}, {required: ["output_schema"]}]},
           properties: {input: {const: ""}, mode: {const: "execute"}, images: {maxItems: 0}, image_files: {maxItems: 0}, files: {maxItems: 0}}}},
         {if: {required: ["goal"]}, then: {properties: {mode: {const: "execute"}}}},
+        {if: {required: ["output_schema"]}, then: {properties: {mode: {const: "execute"}}}},
         {if: {required: ["goal"], properties: {goal: {properties: {action: {const: "resume"}}, required: ["action"]}}},
-          then: {not: {required: ["context"]}, properties: {input: {const: ""}, images: {maxItems: 0}, image_files: {maxItems: 0}, files: {maxItems: 0}}}}, ...combinedImageCountRules()];
+          then: {not: {anyOf: [{required: ["context"]}, {required: ["output_schema"]}]}, properties: {input: {const: ""}, images: {maxItems: 0}, image_files: {maxItems: 0}, files: {maxItems: 0}}}}, ...combinedImageCountRules()];
     }
     return [messageSchema];
   });

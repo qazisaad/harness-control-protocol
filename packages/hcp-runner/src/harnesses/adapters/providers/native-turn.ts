@@ -31,6 +31,7 @@ export function nativeExecutionCapabilities(
     owned_image_inputs: {max_bytes: HARNESS_OWNED_IMAGE_MAX_BYTES, max_images: HARNESS_OWNED_IMAGE_MAX_COUNT,
       max_total_bytes: HARNESS_OWNED_IMAGE_MAX_TOTAL_BYTES, mime_types: [...HARNESS_OWNED_IMAGE_MIME_TYPES]},
     prompt_context: true,
+    structured_output: true,
     streaming: true,
     multi_turn: true,
     session_continuation: true,
@@ -157,8 +158,8 @@ export class NativeTurns {
       throw new HarnessAdapterError("compaction_unsupported", "This provider profile does not implement manual compaction.");
     if (input.payload.goal && (this.driver !== "codex" || input.startPayload.execution_profile !== "interactive" || !input.beginNativeGoal))
       throw new HarnessAdapterError("native_goal_unsupported", "Native goal dispatch requires a declared interactive job owner.");
-    if (input.payload.action === "compact" && (input.payload.goal || input.payload.input !== "" || input.payload.images?.length || input.payload.image_files?.length || input.inputFileImages?.length || input.payload.mode === "plan"))
-      throw new HarnessAdapterError("compaction_input_invalid", "Compaction accepts no prompt, images or Plan mode.");
+    if (input.payload.action === "compact" && (input.payload.goal || input.payload.input !== "" || input.payload.images?.length || input.payload.image_files?.length || input.inputFileImages?.length || input.payload.output_schema || input.payload.mode === "plan"))
+      throw new HarnessAdapterError("compaction_input_invalid", "Compaction accepts no prompt, images, output_schema or Plan mode.");
     if (this.#active.has(sessionId)) {
       throw new HarnessAdapterError(
         `${this.driver}_turn_in_progress`,

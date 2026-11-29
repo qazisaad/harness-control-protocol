@@ -32,6 +32,7 @@ export const claudeResultSchema = z.object({
   subtype: z.literal("success"),
   is_error: z.literal(false),
   result: z.string(),
+  structured_output: z.unknown().optional(),
   api_error_status: z.number().nullable().optional(),
   terminal_reason: z.string().optional(),
   stop_reason: z.string().nullable().optional(),
@@ -113,6 +114,9 @@ export function createClaudeTurn(
           ...claudeSandboxOptions(input.startPayload),
           model: claudeNativeModel(selection),
           ...(effort ? { effort } : {}),
+          ...(input.payload.output_schema
+            ? { outputFormat: { type: "json_schema" as const, schema: input.payload.output_schema } }
+            : {}),
           env: {
             ...globalThis.process.env,
             ...input.provider.env,
@@ -277,6 +281,17 @@ export function createClaudeTurn(
           }
         } else if (message.type === "result") {
           if (!initialized) throw new HarnessAdapterError("native_continuation_binding", "Claude ended without confirming its native conversation identity.");
+          const structuredRetryFailure = z.object({
+            type: z.literal("result"),
+            is_error: z.literal(true),
+            subtype: z.literal("error_max_structured_output_retries"),
+          }).safeParse(message);
+          if (structuredRetryFailure.success) {
+            throw new HarnessAdapterError(
+              "structured_output_failed",
+              "Claude exhausted structured output retries without matching output_schema.",
+            );
+          }
           const parsed = claudeResultSchema.safeParse(message);
           if (!parsed.success || result !== undefined)
             throw new HarnessAdapterError(
@@ -284,6 +299,12 @@ export function createClaudeTurn(
               "Claude returned an unsuccessful or malformed terminal result.",
             );
           result = parsed.data;
+          if (result.terminal_reason === "structured_output_retry_exhausted") {
+            throw new HarnessAdapterError(
+              "structured_output_failed",
+              "Claude exhausted structured output retries without matching output_schema.",
+            );
+          }
           if (
             (result.api_error_status != null &&
               result.api_error_status >= 400) ||
@@ -295,6 +316,12 @@ export function createClaudeTurn(
             throw new HarnessAdapterError(
               "claude_result_error",
               "Claude ended with a provider error or execution limit.",
+            );
+          }
+          if (input.payload.output_schema && result.structured_output === undefined) {
+            throw new HarnessAdapterError(
+              "structured_output_missing",
+              "Claude completed without returning structured_output for the requested output_schema.",
             );
           }
           emit({event_type: "usage.updated", turn_id: input.payload.turn_id, data: {...claudeRootUsage(nativeId, message, true)}});
@@ -320,6 +347,7 @@ export function createClaudeTurn(
       emit({event_type: "context.updated", turn_id: input.payload.turn_id, data: {...context}});
       return {
         ...retainedFinalText(result.result, input.publishContent),
+        ...(result.structured_output !== undefined ? { structured_output: result.structured_output } : {}),
         context,
         // Each turn runs in its own process; a resumed one may carry earlier turns in its ledger.
         usage: claudeQueryLedgerUsage(result, resume ? "resumed" : "fresh_first_result"),

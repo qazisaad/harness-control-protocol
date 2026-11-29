@@ -426,12 +426,31 @@ async function executeCodexTurn(input: Parameters<NativeTurn>[0], signal: AbortS
         rootUsage.begin(event.turn.id);
         emit({event_type: "usage.updated", turn_id: input.payload.turn_id, data: {...rootUsage.snapshot(event.turn.status === "completed" && event.turn.error == null)}});
         interrupted = event.turn.status === "interrupted";
+        const completedOk = event.turn.status === "completed" && event.turn.error == null;
+        let structuredOutput: unknown;
+        let hasStructuredOutput = false;
+        if (completedOk && input.payload.output_schema) {
+          if (finalText === undefined) {
+            if (nativeAdmission) input.completeNativeExecution?.(nativeAdmission, "failed", {context, ...(usage ? {usage} : {})});
+            settled = true; live = false;
+            return reject(new HarnessAdapterError("structured_output_missing", "Codex completed without returning final text for the requested output_schema."));
+          }
+          try {
+            structuredOutput = JSON.parse(finalText);
+            hasStructuredOutput = true;
+          } catch {
+            if (nativeAdmission) input.completeNativeExecution?.(nativeAdmission, "failed", {...retainedFinalText(finalText, input.publishContent), context, ...(usage ? {usage} : {})});
+            settled = true; live = false;
+            return reject(new HarnessAdapterError("structured_output_invalid", "Codex returned non-JSON output for the requested output_schema."));
+          }
+        }
         if (nativeAdmission) input.completeNativeExecution?.(nativeAdmission,
-          event.turn.status === "completed" && event.turn.error == null ? "completed" : interrupted ? "interrupted" : "failed",
-          {...(finalText !== undefined ? retainedFinalText(finalText, input.publishContent) : {}), context, ...(usage ? {usage} : {})});
+          completedOk ? "completed" : interrupted ? "interrupted" : "failed",
+          {...(finalText !== undefined ? retainedFinalText(finalText, input.publishContent) : {}),
+            ...(hasStructuredOutput ? {structured_output: structuredOutput} : {}),
+            context, ...(usage ? {usage} : {})});
         if (
-          event.turn.status !== "completed" ||
-          event.turn.error != null ||
+          !completedOk ||
           (finalText === undefined && !completedPlan && input.payload.action !== "compact" && !goalOwner)
         ) {
           settled = true; live = false;
@@ -446,7 +465,12 @@ async function executeCodexTurn(input: Parameters<NativeTurn>[0], signal: AbortS
             ),
           );
         } else {
-          lastCompletedOutput = {...(finalText !== undefined || !completedPlan ? retainedFinalText(finalText ?? "", input.publishContent) : {}), context, ...(usage ? {usage} : {})};
+          lastCompletedOutput = {
+            ...(finalText !== undefined || !completedPlan ? retainedFinalText(finalText ?? "", input.publishContent) : {}),
+            ...(hasStructuredOutput ? {structured_output: structuredOutput} : {}),
+            context,
+            ...(usage ? {usage} : {}),
+          };
           if (goalOwner?.active) {phases.completed(nativeTurnId!); nativeTurnId = undefined; return;}
           settled = true; live = false; resolve(lastCompletedOutput);
         }
@@ -511,6 +535,7 @@ async function executeCodexTurn(input: Parameters<NativeTurn>[0], signal: AbortS
         ...(effort ? { effort } : {}),
         collaborationMode: {mode: input.payload.mode === "plan" ? "plan" : "default",
           settings: {model: selection.model, reasoning_effort: effort ?? null, developer_instructions: null}},
+        ...(input.payload.output_schema ? { outputSchema: input.payload.output_schema } : {}),
         input: input.payload.goal?.action === "resume" ? [] : [{ type: "text", text: continuation
           ? (continuation.outcome.kind === "declined" ? "The user declined the pending tool call. Continue without executing it."
             : "Continue using the result of the separately approved tool operation recorded above.")

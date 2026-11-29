@@ -1,7 +1,7 @@
 import type { HarnessMcpToolset, HarnessMcpContinuation, HarnessNativeInteractions, HarnessActiveTurnControls } from "./adapters/types.js";
 import {harnessSandboxOptionsSchema, normalizeGitRemote, type WorkspacePreflightCompleted} from "@harness-control/protocol";
 import {detectWorkspaceGit} from "../workspaces/git.js";
-import { harnessPromptContextSchema, harnessNativePolicyReadbackSchema, harnessNativeMcpCatalogReadbackSchema, nativeConversationHistorySchema, hcpConversationResultPayloadSchema, hcpHarnessEventPayloadSchema, type HcpConversationRequestPayload, type HcpConversationResultPayload } from "@harness-control/protocol";
+import { harnessOutputSchemaSchema, harnessPromptContextSchema, harnessNativePolicyReadbackSchema, harnessNativeMcpCatalogReadbackSchema, nativeConversationHistorySchema, hcpConversationResultPayloadSchema, hcpHarnessEventPayloadSchema, type HcpConversationRequestPayload, type HcpConversationResultPayload } from "@harness-control/protocol";
 import {harnessNativeFeedbackCapabilitiesSchema, harnessNativeFeedbackOperationSchema, harnessNativeFeedbackResultSchema} from "@harness-control/protocol";
 import {hcpSessionStartPayloadSchema, harnessNativePolicyControlOperationSchema, nativePolicySelectionKey} from "@harness-control/protocol";
 import {harnessNativeGoalRequestSchema, harnessNativeGoalObservationSchema, harnessNativeGoalRecordSchema, harnessNativeGoalResultSchema} from "@harness-control/protocol";
@@ -1134,7 +1134,7 @@ export class HarnessSessionManager {
       onEvent(cancelled);
       return this.stopSession(payload.session_id, "Combined startup cancelled before turn dispatch");
     }
-    return this.sendTurn({session_id: payload.session_id, turn_id: first.turn_id, input: first.input, ...(first.mode ? {mode: first.mode} : {}), ...(first.images ? {images: first.images} : {}), ...(first.image_files ? {image_files: first.image_files} : {}), ...(first.files ? {files: first.files} : {}), ...(first.context ? {context: first.context} : {})}, onEvent);
+    return this.sendTurn({session_id: payload.session_id, turn_id: first.turn_id, input: first.input, ...(first.mode ? {mode: first.mode} : {}), ...(first.images ? {images: first.images} : {}), ...(first.image_files ? {image_files: first.image_files} : {}), ...(first.files ? {files: first.files} : {}), ...(first.context ? {context: first.context} : {}), ...(first.output_schema ? {output_schema: first.output_schema} : {})}, onEvent);
   }
 
   async #startSession(payload: HcpSessionStartPayload): Promise<HcpHarnessEventPayload[]> {
@@ -1876,6 +1876,11 @@ export class HarnessSessionManager {
       nativeInput = promptWithContext("supplied by the application", encoded, nativeInput);
       contextInput = {source: "app", delivery: "prompt_context", message_count: context.messages.length,
         byte_length: Buffer.byteLength(encoded, "utf8"), context_hash: createHash("sha256").update(encoded).digest("hex")};
+    }
+    if (payload.output_schema) {
+      if (payload.action === "compact" || payload.mode === "plan" || !session.adapter.structuredOutput)
+        throw new HarnessAdapterError("structured_output_unsupported", "This execution path does not declare native structured output.");
+      harnessOutputSchemaSchema.parse(payload.output_schema);
     }
     if (payload.files?.length) {
       if (payload.action === "compact" || !session.adapter.fileContextInputs)

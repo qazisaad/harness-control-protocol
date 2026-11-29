@@ -34,6 +34,7 @@ For adopters choosing a provider and execution profile: what each built-in runne
 | `file_inputs` | delivery: `file_context`; max_bytes: 50 MiB; max_files: 100 | delivery: `file_context`; max_bytes: 50 MiB; max_files: 100 | delivery: `file_context`; max_bytes: 50 MiB; max_files: 100 | delivery: `file_context`; max_bytes: 50 MiB; max_files: 100 |
 | `owned_image_inputs` | max_bytes: 10 MiB; max_images: 100; max_total_bytes: 80 MiB; mime_types: `image/gif`, `image/jpeg`, `image/png`, `image/webp` | max_bytes: 10 MiB; max_images: 100; max_total_bytes: 80 MiB; mime_types: `image/gif`, `image/jpeg`, `image/png`, `image/webp` | max_bytes: 10 MiB; max_images: 100; max_total_bytes: 80 MiB; mime_types: `image/gif`, `image/jpeg`, `image/png`, `image/webp` | — |
 | `prompt_context` | yes | yes | yes | yes |
+| `structured_output` | yes | yes | no | no |
 | `live_history_read` | yes | yes | yes | no |
 | `native_history_injection` | yes | no | no | no |
 | `history_pagination` | yes | yes | yes | no |

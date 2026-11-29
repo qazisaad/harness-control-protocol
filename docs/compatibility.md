@@ -43,6 +43,10 @@ The native Codex/Claude drivers replace the old completion-only CLI paths. Their
 
 ## Runner Compatibility
 
+### 0.7.1
+
+The new optional `output_schema` request field on `harness.session.start.first_turn` and `harness.turn.send`, along with `execution_capabilities.structured_output`, change the generated message schema, so `protocol_schema_sha256` changes. Control planes that pin the digest must update their pin and runner install command to 0.7.1 together with their runners. See [release-0.7.1.md](releases/release-0.7.1.md).
+
 ### 0.7.0
 
 The new `native.conversation.replaced` event, `final_output.prompt_dropped`, the `machine_health` heartbeat field and `host.accepted.machine_health_interval_seconds` change the generated message schema, so `protocol_schema_sha256` changes. Control planes that pin the digest must update their pin and runner install command to 0.7.0 together with their runners; strict 0.6.x parsers reject the new event type and fields. Machine health is sent only after the control plane opts in. See [release-0.7.0.md](releases/release-0.7.0.md).

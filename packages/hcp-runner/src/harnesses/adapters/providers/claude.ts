@@ -60,6 +60,7 @@ export class ClaudeHarnessAdapter implements HarnessAdapter {
   readonly fileContextInputs = true;
   readonly ownedImageInputs = true;
   readonly promptContextInputs = true;
+  readonly structuredOutput = true;
   readonly executionProfiles = nativeExecutionCapabilities("claude").execution_profiles!;
   readonly sessionEvents = true;
   readonly nativeWork = true;

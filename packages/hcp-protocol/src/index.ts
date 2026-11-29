@@ -29,6 +29,8 @@ import {harnessTurnFilesSchema, harnessFileInputCapabilitiesSchema, type Harness
 export * from "./input-file.js";
 import {harnessPromptContextSchema, harnessPromptContextPreparedSchema, type HarnessPromptContext} from "./prompt-context.js";
 export * from "./prompt-context.js";
+import {harnessOutputSchemaSchema, type HarnessOutputSchema} from "./output-schema.js";
+export * from "./output-schema.js";
 import {harnessNativeFeedbackCapabilitiesSchema} from "./feedback.js";
 export * from "./feedback.js";
 import {harnessRateLimitObservationSchema} from "./rate-limits.js";
@@ -330,6 +332,7 @@ export type HarnessExecutionCapabilities = {
   file_inputs?: z.infer<typeof harnessFileInputCapabilitiesSchema>;
   owned_image_inputs?: HarnessOwnedImageInputs;
   prompt_context?: boolean;
+  structured_output?: boolean;
   execution_profiles?: HarnessExecutionProfileCapabilities[];
   portable_history?: boolean;
   context_usage?: boolean;
@@ -627,7 +630,7 @@ export type HcpSessionStartPayload = {
   workspace_preflight?: WorkspacePreflight;
   local_capability_lease?: LocalCapabilityLease;
   mcp_servers: McpServerAttachment[];
-  first_turn?: { turn_id: string; input: string; not_after: string; mode?: "execute" | "plan"; images?: HcpImageInput[]; image_files?: HarnessImageFileReference[]; files?: HarnessTurnFile[]; context?: HarnessPromptContext };
+  first_turn?: { turn_id: string; input: string; not_after: string; mode?: "execute" | "plan"; images?: HcpImageInput[]; image_files?: HarnessImageFileReference[]; files?: HarnessTurnFile[]; context?: HarnessPromptContext; output_schema?: HarnessOutputSchema };
 };
 
 export type HcpSessionSnapshotRequestPayload = {
@@ -645,6 +648,7 @@ export type HcpTurnSendPayload = {
   image_files?: HarnessImageFileReference[];
   files?: HarnessTurnFile[];
   context?: HarnessPromptContext;
+  output_schema?: HarnessOutputSchema;
   model_selection?: HarnessModelSelection;
 };
 
@@ -1319,6 +1323,7 @@ export const harnessProviderSnapshotSchema = z
       file_inputs: harnessFileInputCapabilitiesSchema.optional(),
       owned_image_inputs: harnessOwnedImageInputsSchema.optional(),
       prompt_context: z.boolean().optional(),
+      structured_output: z.boolean().optional(),
       live_history_read: z.boolean().optional(),
       native_history_injection: z.boolean().optional(),
       history_pagination: z.boolean().optional(),
@@ -1683,7 +1688,13 @@ export const hcpSessionStartPayloadSchema = z
       image_files: harnessImageFilesSchema.optional(),
       files: harnessTurnFilesSchema.optional(),
       context: harnessPromptContextSchema.optional(),
-    }).strict().superRefine(validateImageAdmission).optional(),
+      output_schema: harnessOutputSchemaSchema.optional(),
+    }).strict().superRefine((value, ctx) => {
+      validateImageAdmission(value, ctx);
+      if (value.output_schema && value.mode === "plan") {
+        ctx.addIssue({ code: "custom", path: ["output_schema"], message: "Structured output schema requires Execute mode." });
+      }
+    }).optional(),
   })
   .strict().superRefine((value, ctx) => {
     if (value.expected_native_reference && (!value.continue_session || !value.continuation_group_key || value.first_turn))
@@ -1717,15 +1728,18 @@ export const hcpTurnSendPayloadSchema = z
     image_files: harnessImageFilesSchema.optional(),
     files: harnessTurnFilesSchema.optional(),
     context: harnessPromptContextSchema.optional(),
+    output_schema: harnessOutputSchemaSchema.optional(),
     model_selection: harnessModelSelectionSchema.optional(),
   })
   .strict().superRefine((value, ctx) => {
     validateImageAdmission(value, ctx);
-    if (value.action === "compact" && (value.goal || value.input !== "" || value.images?.length || value.image_files?.length || value.files?.length || value.context || value.mode === "plan"))
-      ctx.addIssue({code: "custom", message: "Compaction accepts no prompt, images, files, context or Plan mode."});
-    if (value.goal?.action === "resume" && (value.input !== "" || value.images?.length || value.image_files?.length || value.files?.length || value.context))
-      ctx.addIssue({code: "custom", message: "Native goal resumption accepts no new prompt or context."});
+    if (value.action === "compact" && (value.goal || value.input !== "" || value.images?.length || value.image_files?.length || value.files?.length || value.context || value.output_schema || value.mode === "plan"))
+      ctx.addIssue({code: "custom", message: "Compaction accepts no prompt, images, files, context, output_schema or Plan mode."});
+    if (value.goal?.action === "resume" && (value.input !== "" || value.images?.length || value.image_files?.length || value.files?.length || value.context || value.output_schema))
+      ctx.addIssue({code: "custom", message: "Native goal resumption accepts no new prompt, context or output_schema."});
     if (value.goal && value.mode === "plan") ctx.addIssue({code: "custom", message: "Native goal admission requires Execute mode."});
+    if (value.output_schema && value.mode === "plan")
+      ctx.addIssue({code: "custom", path: ["output_schema"], message: "Structured output schema requires Execute mode."});
   });
 
 export const hcpTurnCancelPayloadSchema = z

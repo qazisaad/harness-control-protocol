@@ -68,6 +68,7 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
   #lost = false;
   #stopping: Promise<void> | undefined;
   #selection: HarnessAdapterTurnInput["startPayload"]["model_selection"] | undefined;
+  #outputSchema: Record<string, unknown> | undefined;
   #booleanOptionsVerified = false;
   #mode: "execute" | "plan" | undefined;
   #policyProof: {mode: NonNullable<Options["permissionMode"]>; resolve: () => void; reject: (failure: unknown) => void; observed_at?: string} | undefined;
@@ -320,6 +321,13 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
     if (this.#roots.size >= 128) throw error("native_session_turn_limit", "The persistent session reached its bounded live interaction ownership registry.");
     const selection = input.payload.model_selection ?? input.startPayload.model_selection;
     const mode = input.payload.mode ?? "execute";
+    if (input.payload.action !== "compact") {
+      if (!this.#stream) {
+        this.#outputSchema = input.payload.output_schema ? structuredClone(input.payload.output_schema) : undefined;
+      } else if (!isDeepStrictEqual(input.payload.output_schema, this.#outputSchema)) {
+        throw error("output_schema_change_unsupported", "Interactive Claude sessions cannot change output_schema after opening; start a fresh session for a different output schema.");
+      }
+    }
     this.#permissionMode(mode);
     selectedEffort(selection, "claude");
     const booleans = claudeBooleanOptions(selection);
@@ -432,6 +440,7 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
     this.#stream = this.factory({prompt: this.#channel, options: {
       pathToClaudeCodeExecutable: this.start.provider.executable_path ?? "claude", cwd: this.start.payload.cwd,
       model: claudeNativeModel(this.#selection!), ...(effort ? {effort} : {}),
+      ...(this.#outputSchema ? {outputFormat: {type: "json_schema" as const, schema: this.#outputSchema}} : {}),
       env: {...process.env, ...this.start.provider.env, ...(this.start.provider.home ? {CLAUDE_CONFIG_DIR: this.start.provider.home} : {})},
       systemPrompt: typeof this.start.payload.instructions === "string" ? {type: "preset", preset: "claude_code", append: this.start.payload.instructions}
         : nativeInstructions(this.start.payload).system ?? {type: "preset", preset: "claude_code"}, settingSources: [], settings: {disableAllHooks: true,
@@ -666,7 +675,14 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
             const admission = root.admissions.get(id);
             if (admission) root.input.completeNativeExecution?.(admission, "failed");
           }
-          root.reject(error("claude_result_error", "Claude returned an unsuccessful or malformed native root result.")); this.#active = undefined; this.#boundRoot = undefined; this.#replyRoot = undefined; return;}
+          const isStructuredRetryFailure =
+            (failed.success && failed.data.subtype === "error_max_structured_output_retries") ||
+            (parsed.success && parsed.data.terminal_reason === "structured_output_retry_exhausted");
+          root.reject(
+            isStructuredRetryFailure
+              ? error("structured_output_failed", "Claude exhausted structured output retries without matching output_schema.")
+              : error("claude_result_error", "Claude returned an unsuccessful or malformed native root result."),
+          ); this.#active = undefined; this.#boundRoot = undefined; this.#replyRoot = undefined; return;}
       root.emit({event_type: "usage.updated", turn_id: root.input.payload.turn_id, data: {...claudeRootUsage(this.nativeId, message, true)}});
       // A UUID-bound native result closes only the commands actually included in that result.
       for (const id of ids) {
@@ -679,10 +695,19 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
       }
       if (root.input.payload.action === "compact" && !root.compacted) throw error("native_compaction_unknown", "Claude did not confirm native compaction.");
       const result = parsed.data;
+      if (root.input.payload.output_schema && result.structured_output === undefined) {
+        root.reject(error("structured_output_missing", "Claude completed without returning structured_output for the requested output_schema."));
+        this.#active = undefined; this.#boundRoot = undefined; this.#replyRoot = undefined; return;
+      }
       root.context = claudeContextCapacity(root.context, root.nativeModel, result.modelUsage);
       root.emit({event_type: "context.updated", turn_id: root.input.payload.turn_id, data: {...root.context}});
-      if (!root.streamed) for (const delta of textChunks(result.result)) root.emit({event_type: "content.delta", turn_id: root.input.payload.turn_id, data: {delta}});
-      root.resolve({...retainedFinalText(result.result, root.input.publishContent), context: root.context, usage: claudeQueryLedgerUsage(result, ledger)});
+      if (!root.streamed && result.result) for (const delta of textChunks(result.result)) root.emit({event_type: "content.delta", turn_id: root.input.payload.turn_id, data: {delta}});
+      root.resolve({
+        ...retainedFinalText(result.result, root.input.publishContent),
+        ...(result.structured_output !== undefined ? {structured_output: result.structured_output} : {}),
+        context: root.context,
+        usage: claudeQueryLedgerUsage(result, ledger),
+      });
       this.#active = undefined; this.#boundRoot = undefined; this.#replyRoot = undefined;
     }
   }
