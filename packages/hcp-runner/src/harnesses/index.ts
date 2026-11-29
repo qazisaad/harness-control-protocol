@@ -1,6 +1,7 @@
 import type { HarnessMcpToolset, HarnessMcpContinuation, HarnessNativeInteractions, HarnessActiveTurnControls } from "./adapters/types.js";
 import {harnessSandboxOptionsSchema, normalizeGitRemote, type WorkspacePreflightCompleted} from "@harness-control/protocol";
 import {detectWorkspaceGit} from "../workspaces/git.js";
+import {WorktreeIsolationError, WorktreeManager, defaultWorktreeRoot, worktreeEventMetadata, type PreparedWorktree} from "../workspaces/worktree.js";
 import { harnessOutputSchemaSchema, harnessPromptContextSchema, harnessNativePolicyReadbackSchema, harnessNativeMcpCatalogReadbackSchema, nativeConversationHistorySchema, hcpConversationResultPayloadSchema, hcpHarnessEventPayloadSchema, type HcpConversationRequestPayload, type HcpConversationResultPayload } from "@harness-control/protocol";
 import {harnessNativeFeedbackCapabilitiesSchema, harnessNativeFeedbackOperationSchema, harnessNativeFeedbackResultSchema} from "@harness-control/protocol";
 import {hcpSessionStartPayloadSchema, harnessNativePolicyControlOperationSchema, nativePolicySelectionKey} from "@harness-control/protocol";
@@ -66,7 +67,7 @@ import type {
 import { McpAttachmentClient, mcpReviewActionSchema, mcpToolCallResultSchema, type McpProofSigner, type McpToolDescriptor, type McpToolCallArguments, type McpToolCallResult, type McpReviewGrant } from "../mcp/McpAttachmentClient.js";
 import { McpProxyServer } from "../mcp/McpProxyServer.js";
 import { McpStdioProfileClient } from "../mcp/McpStdioProfileClient.js";
-import { MemoryRunnerStateStore, type RunnerStateStore } from "../state/index.js";
+import { MemoryRunnerStateStore, defaultRunnerStatePath, type RunnerStateStore } from "../state/index.js";
 import {
   HarnessAdapterError,
   HarnessAdapterRegistry,
@@ -101,6 +102,7 @@ export type HarnessSession = {
   providerInstanceId: string;
   driverKind: string;
   cwd: string;
+  worktree?: PreparedWorktree;
   startPayload: HcpSessionStartPayload;
   adapter: HarnessAdapter;
   adapterSession: HarnessAdapterSession;
@@ -157,6 +159,7 @@ export type HarnessSessionManagerOptions = {
   adapterRegistry?: HarnessAdapterRegistry;
   contentStore?: HarnessContentStore;
   inputFileStore?: OwnedHarnessInputFileStore;
+  worktreeRoot?: string;
 };
 
 export type HarnessReplayResult = {
@@ -250,6 +253,7 @@ export class HarnessSessionManager {
   #restoredMcpReviews = false;
   readonly #turnIdsBySession = new Map<string, Set<string>>();
   readonly #startingSessions = new Map<string, { cancelled: boolean; firstTurnId?: string }>();
+  readonly #worktrees: WorktreeManager;
 
   constructor(config: RunnerConfig, options: string | HarnessSessionManagerOptions = {}) {
     const resolvedOptions: HarnessSessionManagerOptions = typeof options === "string" ? { hostId: options } : options;
@@ -270,6 +274,9 @@ export class HarnessSessionManager {
     this.#adapterRegistry = resolvedOptions.adapterRegistry ?? createDefaultHarnessAdapterRegistry();
     this.#contentStore = resolvedOptions.contentStore ?? new BoundedHarnessContentStore(this.#stateStore.contentDirectory);
     this.#inputFiles = resolvedOptions.inputFileStore;
+    this.#worktrees = new WorktreeManager(
+      resolvedOptions.worktreeRoot ?? defaultWorktreeRoot(config.state_path ?? defaultRunnerStatePath(config.runner_id)),
+    );
   }
 
   #inputFileStore(): OwnedHarnessInputFileStore {
@@ -1067,7 +1074,7 @@ export class HarnessSessionManager {
     }
     assertRequestLeaseMatchesActiveLease(payload, lease);
 
-    const workspaceRoot: string = this.#requireWorkspaceRoot(session.workspaceId);
+    const workspaceRoot: string = session.worktree?.worktreePath ?? this.#requireWorkspaceRoot(session.workspaceId);
     await assertSandboxMatchesSession(payload, session, workspaceRoot);
     return {
       session_id: session.sessionId,
@@ -1143,10 +1150,37 @@ export class HarnessSessionManager {
       throw new HarnessSessionError("session_exists", `Session '${payload.session_id}' already exists.`);
     }
 
+    let worktree: PreparedWorktree | undefined;
+    let effectivePayload: HcpSessionStartPayload = payload;
+    if (payload.workspace_isolation) {
+      hcpSessionStartPayloadSchema.parse(payload);
+      const sourceWorkspace = this.#config.workspaces.find((candidate) => candidate.id === payload.workspace_id);
+      if (!sourceWorkspace) {
+        throw new HarnessSessionError("workspace_not_allowed", `Workspace '${payload.workspace_id}' is not configured by runner config.`);
+      }
+      try {
+        worktree = await this.#worktrees.prepareWorktree({
+          workspaceId: payload.workspace_id,
+          sourceWorkspacePath: sourceWorkspace.path,
+          sourceCwd: payload.cwd,
+          isolation: payload.workspace_isolation,
+        });
+      } catch (error: unknown) {
+        if (error instanceof WorktreeIsolationError) {
+          throw new HarnessSessionError(error.code, error.message);
+        }
+        throw error;
+      }
+      effectivePayload = { ...payload, cwd: worktree.effectiveCwd };
+    }
+
     let prepared: {session: HarnessSession; discoveredTools: HarnessMcpToolDiscovery[]; activateEvents: () => HcpHarnessEventPayload[]};
     try {
-      prepared = await this.#prepareSession(payload);
+      prepared = await this.#prepareSession(effectivePayload, worktree);
     } catch (error: unknown) {
+      if (worktree?.created && worktree.cleanup === "delete_on_exit") {
+        await this.#worktrees.removeWorktree(worktree).catch(() => undefined);
+      }
       if (error instanceof SessionStartCleanedError) {
         this.#event(payload.session_id, undefined, "session.exited", {
           provider_instance_id: payload.provider_instance_id, reason: error.reason,
@@ -1159,7 +1193,7 @@ export class HarnessSessionManager {
     const localCapabilityLease = session.localCapabilityLease;
     const provider = this.#requireProvider(session.providerInstanceId, session.driverKind);
     const configuredAdapter = this.#adapterRegistry.require(provider.driver_kind);
-    const configuredInheritance = validateConfigurationInheritance(payload, configuredAdapter.configurationInheritance, configuredAdapter.configurationInheritanceOptions);
+    const configuredInheritance = validateConfigurationInheritance(effectivePayload, configuredAdapter.configurationInheritance, configuredAdapter.configurationInheritanceOptions);
     this.#sessions.set(payload.session_id, session);
     this.#turnIdsBySession.set(payload.session_id, new Set<string>());
     const events: HcpHarnessEventPayload[] = [
@@ -1167,7 +1201,8 @@ export class HarnessSessionManager {
         provider_instance_id: provider.id,
         driver_kind: provider.driver_kind,
         workspace_id: payload.workspace_id,
-        cwd: payload.cwd,
+        cwd: session.cwd,
+        ...(worktree ? { workspace_isolation: worktreeEventMetadata(worktree) } : {}),
         sandbox_mode: payload.sandbox_mode,
       }),
       this.#event(payload.session_id, undefined, "workspace.preflight.completed", preflight),
@@ -1221,7 +1256,8 @@ export class HarnessSessionManager {
       workspace_id: payload.workspace_id,
       data: {
         driver_kind: provider.driver_kind,
-        cwd: payload.cwd,
+        cwd: session.cwd,
+        ...(worktree ? { workspace_isolation: worktreeEventMetadata(worktree) } : {}),
         sandbox_mode: payload.sandbox_mode,
         approval_policy: payload.approval_policy,
         mcp_servers: payload.mcp_servers.map((attachment: McpServerAttachment): string => attachment.name),
@@ -1232,11 +1268,15 @@ export class HarnessSessionManager {
     return events;
   }
 
-  async #prepareSession(payload: HcpSessionStartPayload): Promise<{session: HarnessSession; discoveredTools: HarnessMcpToolDiscovery[]; activateEvents: () => HcpHarnessEventPayload[]}> {
+  async #prepareSession(payload: HcpSessionStartPayload, worktree?: PreparedWorktree): Promise<{session: HarnessSession; discoveredTools: HarnessMcpToolDiscovery[]; activateEvents: () => HcpHarnessEventPayload[]}> {
     if (payload.conversation_transition && (!payload.continue_session || !payload.continuation_group_key || payload.first_turn))
       throw new HarnessAdapterError("native_configuration_transition_invalid", "A transition requires explicit continuation without a model turn.");
     const provider: ProviderInstanceConfig = this.#requireProvider(payload.provider_instance_id, payload.driver_kind);
-    await this.#assertWorkspaceAllowed(payload.workspace_id, payload.cwd);
+    if (worktree) {
+      await this.#assertPathInsideRoot(worktree.worktreePath, payload.cwd);
+    } else {
+      await this.#assertWorkspaceAllowed(payload.workspace_id, payload.cwd);
+    }
     payload = {...payload, cwd: await realpath(payload.cwd)};
     const localCapabilityLease: LocalCapabilityLease | undefined = this.#localCapabilities.validateSessionLease(
       payload,
@@ -1564,6 +1604,7 @@ export class HarnessSessionManager {
       providerInstanceId: provider.id,
       driverKind: provider.driver_kind,
       cwd: payload.cwd,
+      ...(worktree ? { worktree } : {}),
       startPayload: adapterStartPayload,
       adapter,
       adapterSession,
@@ -2202,13 +2243,21 @@ export class HarnessSessionManager {
     );
   }
 
-  stopSession(sessionId: string, reason: string | undefined): Promise<HcpHarnessEventPayload[]> {
+  stopSession(
+    sessionId: string,
+    reason: string | undefined,
+    options?: { cleanupWorktree?: boolean },
+  ): Promise<HcpHarnessEventPayload[]> {
     const startup = this.#startingSessions.get(sessionId);
     if (startup) startup.cancelled = true;
-    return this.#serializeWorkspace(() => this.#stopSession(sessionId, reason));
+    return this.#serializeWorkspace(() => this.#stopSession(sessionId, reason, options));
   }
 
-  async #stopSession(sessionId: string, reason: string | undefined): Promise<HcpHarnessEventPayload[]> {
+  async #stopSession(
+    sessionId: string,
+    reason: string | undefined,
+    options?: { cleanupWorktree?: boolean },
+  ): Promise<HcpHarnessEventPayload[]> {
     const session: HarnessSession | undefined = this.#sessions.get(sessionId);
     if (!session) {
       const review = this.#stateStore.getMcpReview(sessionId);
@@ -2255,6 +2304,9 @@ export class HarnessSessionManager {
           status: "revoked",
         }),
       );
+    }
+    if (session.worktree && (session.worktree.cleanup === "delete_on_exit" || options?.cleanupWorktree === true)) {
+      await this.#worktrees.removeWorktree(session.worktree);
     }
 
     events.push(
@@ -2371,11 +2423,15 @@ export class HarnessSessionManager {
       throw new HarnessSessionError("workspace_not_allowed", `Workspace '${workspaceId}' is not configured by runner config.`);
     }
 
+    await this.#assertPathInsideRoot(workspace.path, cwd);
+  }
+
+  async #assertPathInsideRoot(rootPath: string, cwd: string): Promise<void> {
     const resolvedCwd: string = await realpathOrWorkspaceError(cwd);
-    const resolvedWorkspace: string = await realpathOrWorkspaceError(workspace.path);
-    const pathFromWorkspace: string = relative(resolvedWorkspace, resolvedCwd);
+    const resolvedRoot: string = await realpathOrWorkspaceError(rootPath);
+    const pathFromRoot: string = relative(resolvedRoot, resolvedCwd);
     const allowed: boolean =
-      pathFromWorkspace === "" || (!pathFromWorkspace.startsWith("..") && !isAbsolute(pathFromWorkspace));
+      pathFromRoot === "" || (!pathFromRoot.startsWith("..") && !isAbsolute(pathFromRoot));
 
     if (!allowed) {
       throw new HarnessSessionError("workspace_not_allowed", `Workspace '${cwd}' is not allowed by runner config.`);
