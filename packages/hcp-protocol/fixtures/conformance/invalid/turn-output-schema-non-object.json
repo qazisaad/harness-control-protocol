@@ -1,0 +1,14 @@
+{
+  "id": "fixture-invalid-turn-output-schema-non-object",
+  "type": "harness.turn.send",
+  "version": "hcp.v0",
+  "sent_at": "2026-01-01T00:00:00Z",
+  "payload": {
+    "session_id": "session",
+    "turn_id": "turn",
+    "input": "Return a bare string",
+    "output_schema": {
+      "type": "string"
+    }
+  }
+}

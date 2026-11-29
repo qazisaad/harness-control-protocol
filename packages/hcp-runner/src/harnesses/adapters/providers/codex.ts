@@ -77,6 +77,7 @@ export class CodexHarnessAdapter implements HarnessAdapter {
   readonly fileContextInputs = true;
   readonly ownedImageInputs = true;
   readonly promptContextInputs = true;
+  readonly structuredOutput = true;
   readonly executionProfiles = retainedProfiles;
   readonly nativeWork = true;
   reconcileNativeWork(input: Parameters<NonNullable<HarnessAdapter["reconcileNativeWork"]>>[0]) {

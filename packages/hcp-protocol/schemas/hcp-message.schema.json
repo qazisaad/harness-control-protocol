@@ -7715,6 +7715,9 @@
                       "prompt_context": {
                         "type": "boolean"
                       },
+                      "structured_output": {
+                        "type": "boolean"
+                      },
                       "live_history_read": {
                         "type": "boolean"
                       },
@@ -9365,6 +9368,21 @@
                     "messages"
                   ],
                   "additionalProperties": false
+                },
+                "output_schema": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "object"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "additionalProperties": {
+                    "$ref": "#/$defs/__schema2"
+                  }
                 }
               },
               "required": [
@@ -9374,6 +9392,20 @@
               ],
               "additionalProperties": false,
               "allOf": [
+                {
+                  "if": {
+                    "required": [
+                      "output_schema"
+                    ]
+                  },
+                  "then": {
+                    "properties": {
+                      "mode": {
+                        "const": "execute"
+                      }
+                    }
+                  }
+                },
                 {
                   "if": {
                     "required": [
@@ -10443,6 +10475,21 @@
               ],
               "additionalProperties": false
             },
+            "output_schema": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "object"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "additionalProperties": {
+                "$ref": "#/$defs/__schema2"
+              }
+            },
             "model_selection": {
               "type": "object",
               "properties": {
@@ -10511,6 +10558,11 @@
                       "required": [
                         "goal"
                       ]
+                    },
+                    {
+                      "required": [
+                        "output_schema"
+                      ]
                     }
                   ]
                 },
@@ -10550,6 +10602,20 @@
             {
               "if": {
                 "required": [
+                  "output_schema"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "mode": {
+                    "const": "execute"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "required": [
                   "goal"
                 ],
                 "properties": {
@@ -10567,8 +10633,17 @@
               },
               "then": {
                 "not": {
-                  "required": [
-                    "context"
+                  "anyOf": [
+                    {
+                      "required": [
+                        "context"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "output_schema"
+                      ]
+                    }
                   ]
                 },
                 "properties": {
@@ -44869,6 +44944,37 @@
           },
           "additionalProperties": {
             "$ref": "#/$defs/__schema1"
+          }
+        }
+      ]
+    },
+    "__schema2": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema2"
+          }
+        },
+        {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/__schema2"
           }
         }
       ]

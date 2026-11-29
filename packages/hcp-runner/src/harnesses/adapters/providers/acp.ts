@@ -60,6 +60,7 @@ export function acpExecutionCapabilities(agent: Pick<AcpAgentProfile, "loadSessi
     // The runner materializes files and app context into the prompt text, which every ACP agent accepts.
     file_inputs: nativeExecutionCapabilities("claude").file_inputs!,
     prompt_context: true,
+    structured_output: false,
     streaming: true,
     multi_turn: true,
     session_continuation: agent.loadSession,

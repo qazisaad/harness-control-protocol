@@ -158,6 +158,8 @@ export type HarnessAdapter = {
   readonly ownedImageInputs?: true;
   /** The manager may project explicitly supplied user/assistant history into user-level prompt context. */
   readonly promptContextInputs?: true;
+  /** The adapter natively enforces a caller-supplied JSON Schema object (`output_schema`) and returns `structured_output`. */
+  readonly structuredOutput?: true;
   /** Start establishes a confirmed native conversation before any model turn. */
   readonly emptyConversation?: true;
   readonly executionProfiles?: readonly import("@harness-control/protocol").HarnessExecutionProfileCapabilities[];

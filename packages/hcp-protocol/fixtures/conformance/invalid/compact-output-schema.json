@@ -1,0 +1,15 @@
+{
+  "id": "fixture-invalid-compact-output-schema",
+  "type": "harness.turn.send",
+  "version": "hcp.v0",
+  "sent_at": "2026-01-01T00:00:00Z",
+  "payload": {
+    "session_id": "session",
+    "turn_id": "turn",
+    "input": "",
+    "action": "compact",
+    "output_schema": {
+      "type": "object"
+    }
+  }
+}
