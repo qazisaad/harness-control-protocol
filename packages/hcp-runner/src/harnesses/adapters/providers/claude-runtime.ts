@@ -1,7 +1,7 @@
 import {nativeTurnImages} from "./native-images.js";
 import {portableItemObservation} from "../../portable-history.js";
 import {nativePlanObservation} from "./native-plan.js";
-import {claudeRootUsage} from "./claude-root-usage.js";
+import {claudeQueryLedgerUsage, claudeRootUsage} from "./claude-root-usage.js";
 import {ClaudeTextParts, claudeCompletedTextParts} from "./claude-text-parts.js";
 import {
   query,
@@ -25,6 +25,7 @@ import { ClaudeInput } from "./claude-input.js";
 import {retainedContent, retainedFinalText, textChunks} from "./content-projection.js";
 import {measuredContext, unavailableContext} from "./native-context.js";
 import {claudeSandboxOptions, confirmClaudeSandbox} from "./claude-sandbox.js";
+import {NativeHistoryUnusableError, claudeSessionMissing} from "./native-history.js";
 
 export const claudeResultSchema = z.object({
   type: z.literal("result"),
@@ -54,7 +55,7 @@ export type ClaudeQueryFactory = (input: Parameters<typeof query>[0]) => Query;
 export function createClaudeTurn(
   queryFactory: ClaudeQueryFactory = query,
 ): NativeTurn {
-  return async (input, signal, emit) => {
+  return async (input, signal, emit, monitor) => {
     const resume = input.session.native_fresh ? undefined : input.session.native_thread_id;
     const nativeId = resume ?? (input.session.native_fresh ? input.session.native_thread_id! : randomUUID());
     // Reserve the requested identity privately; only native initialization proves readiness.
@@ -68,6 +69,9 @@ export function createClaudeTurn(
       return {type: "user", uuid, session_id: nativeId, parent_tool_use_id: null, message: {role: "user", content: text}};
     };
     const message = userMessage(input.payload.action === "compact" ? "/compact" : input.payload.input);
+    // The CLI records the prompt when it starts the command; a Stop before that drops it.
+    const promptUuid = message.uuid;
+    if (input.payload.action !== "compact") monitor.trackPrompt();
     const images = nativeTurnImages(input);
     if (images.length) message.message.content = [{type: "text", text: input.payload.input},
       ...images.map(image => ({type: "image" as const, source: {type: "base64" as const,
@@ -157,18 +161,24 @@ export function createClaudeTurn(
       let compacted = false;
       let streamed = false;
       for await (const message of stream) {
+        monitor.activity();
+        // A resume of a session Claude Code no longer stores fails before initialization, possibly under another session id.
+        if (resume && claudeSessionMissing(message)) throw new NativeHistoryUnusableError("session_missing", resume);
         if ("session_id" in message && message.session_id !== nativeId)
           throw new HarnessAdapterError("native_continuation_binding", "Claude returned another native conversation identity.");
+        if (message.type === "system" && message.subtype === "api_retry") monitor.retrying();
         const lifecycle = z.object({type: z.literal("command_lifecycle"), command_uuid: z.string(), state: z.enum(["queued", "started"])}).safeParse(message);
         if (lifecycle.success) {
           const admission = admissions.get(lifecycle.data.command_uuid);
           if (!admission && input.beginNativeExecution)
             throw new HarnessAdapterError("native_execution_binding", "Claude admitted an unowned native command.");
           if (admission && lifecycle.data.state === "started") input.confirmNativeExecution?.(admission, lifecycle.data.command_uuid);
+          if (lifecycle.data.command_uuid === promptUuid && lifecycle.data.state === "started") monitor.promptRecorded();
           continue;
         }
         const echoed = z.object({user_message_uuid: z.string().optional(), user_message_uuids: z.array(z.string()).max(64).optional()}).parse(message);
         for (const id of [...(echoed.user_message_uuids ?? []), ...(echoed.user_message_uuid ? [echoed.user_message_uuid] : [])]) {
+          if (id === promptUuid) monitor.promptRecorded();
           const admission = admissions.get(id);
           if (admission) input.confirmNativeExecution?.(admission, id);
         }
@@ -230,6 +240,7 @@ export function createClaudeTurn(
               if (native_plan) emit({event_type: "turn.plan.updated", turn_id: input.payload.turn_id,
                 data: {item_id: block.id, plan: retainedContent((block.input as {todos?: unknown}).todos, input.publishContent), native_plan}});
             }
+            if (block.type === "tool_use") monitor.hold(`item:${block.id}`);
             if (block.type === "tool_use")
               emit({
                 event_type: "item.started",
@@ -249,6 +260,7 @@ export function createClaudeTurn(
           Array.isArray(message.message.content)
         ) {
           for (const block of message.message.content) {
+            if (block.type === "tool_result") monitor.release(`item:${block.tool_use_id}`);
             if (block.type === "tool_result")
               emit({
                 event_type: "item.completed",
@@ -304,39 +316,13 @@ export function createClaudeTurn(
           turn_id: input.payload.turn_id,
           data: { delta },
         });
-      let inputTokens = 0;
       context = claudeContextCapacity(context, nativeModel, result.modelUsage);
       emit({event_type: "context.updated", turn_id: input.payload.turn_id, data: {...context}});
-      let outputTokens = 0;
-      let cachedInputTokens = 0;
-      let cacheCreationInputTokens = 0;
-      for (const usage of Object.values(result.modelUsage ?? {})) {
-        inputTokens +=
-          usage.inputTokens +
-          usage.cacheReadInputTokens +
-          usage.cacheCreationInputTokens;
-        outputTokens += usage.outputTokens;
-        cachedInputTokens += usage.cacheReadInputTokens;
-        cacheCreationInputTokens += usage.cacheCreationInputTokens;
-      }
       return {
         ...retainedFinalText(result.result, input.publishContent),
         context,
-        usage: {
-          scope: "turn", status: result.modelUsage ? "complete" : "partial", source: "claude.sdk.result.modelUsage",
-          ...(result.modelUsage
-            ? {
-                input_tokens: inputTokens,
-                output_tokens: outputTokens,
-                total_tokens: inputTokens + outputTokens,
-                cached_input_tokens: cachedInputTokens,
-                cache_creation_input_tokens: cacheCreationInputTokens,
-              }
-            : {}),
-          ...(result.total_cost_usd !== undefined
-            ? { cost_usd: result.total_cost_usd }
-            : {}),
-        },
+        // Each turn runs in its own process; a resumed one may carry earlier turns in its ledger.
+        usage: claudeQueryLedgerUsage(result, resume ? "resumed" : "fresh_first_result"),
       };
     } finally {
       channel.close();

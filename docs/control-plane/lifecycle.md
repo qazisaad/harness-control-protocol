@@ -98,7 +98,7 @@ The request carries `protocol_schema_sha256`, the SHA-256 of the runner's instal
 
 1. Read `Authorization: Bearer <token>` on the upgrade. Spend the token (see atomic step 2). Refuse the upgrade if that fails.
 2. Wait for `host.hello`. Its `runner_id` and `host_id` must match the credential. If not, send `host.rejected` and close.
-3. Send `host.accepted` with `heartbeat_interval_seconds` and your durably stored replay cursor, if you have one.
+3. Send `host.accepted` with `heartbeat_interval_seconds` and your durably stored replay cursor, if you have one. To receive host CPU, memory and disk reports, also send `machine_health_interval_seconds` (60 or more), but only when the hello lists the `machine_health` capability. See [machine health](../background-service.md#machine-health).
 4. Keep **at most one live connection per credential**. Either refuse the newer socket or close the older one; both are valid. Both staying open is not.
 
 ## The two atomic steps

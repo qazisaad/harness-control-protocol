@@ -160,6 +160,7 @@ export const KNOWN_HCP_EVENT_TYPES = [
   "context.updated",
   "context.input.prepared",
   "native.work.updated",
+  "native.conversation.replaced",
   "native.execution.admitted",
   "native.execution.completed",
   "native.goal.updated",
@@ -244,6 +245,11 @@ export type HcpHostHelloPayload = {
 export type HcpHostAcceptedPayload = {
   protocol_version: HcpVersion;
   heartbeat_interval_seconds: number;
+  /**
+   * Opt-in: attach `machine_health` to heartbeats at most this often. Send it only to a runner whose hello
+   * lists the `machine_health` capability; omit it to receive no health reports.
+   */
+  machine_health_interval_seconds?: number;
   resume?: HostResumeCursor;
 };
 
@@ -252,10 +258,33 @@ export type HcpHostRejectedPayload = {
   supported_protocol_versions?: HcpVersion[];
 };
 
+/** A condition the runner judged severe enough to make work fail or stall. `status` is "degraded" while any is present. */
+export type HcpMachineHealthCondition = "memory_low" | "disk_low";
+
+/** One filesystem volume holding registered workspaces and/or the runner's own state (`~/.hcp-runner`). */
+export type HcpMachineDiskHealth = {
+  workspace_ids: string[];
+  includes_runner_home: boolean;
+  total_bytes: number;
+  free_bytes: number;
+};
+
+/** A low-frequency sample of the runner host's resources, so out-of-memory or full-disk failures have an explicit cause. */
+export type HcpMachineHealth = {
+  sampled_at: string;
+  /** Absent where the OS has no load average (Windows). */
+  cpu?: { load_average_1m: number; logical_cores: number };
+  memory: { total_bytes: number; available_bytes: number; pressure: "normal" | "warning" | "critical" };
+  disks: HcpMachineDiskHealth[];
+  conditions: HcpMachineHealthCondition[];
+};
+
 export type HcpHostHeartbeatPayload = {
   host_id: string;
   status: "online" | "degraded" | "draining";
   active_sessions: number;
+  /** Only after `host.accepted` set `machine_health_interval_seconds`. */
+  machine_health?: HcpMachineHealth;
 };
 
 export type LocalCapabilityId = "filesystem" | "git" | "shell" | "dev_server" | "browser" | string;
@@ -1017,6 +1046,8 @@ export type HarnessTurnFinalOutput = {
   artifact_refs?: Array<{id: string; kind: "diff" | "file" | "log" | "image" | "other"; label?: string; size_bytes?: number}>;
   usage?: HarnessUsageSnapshot;
   exit_reason?: string;
+  /** The turn ended before the native agent recorded its user prompt; the control plane may resend that prompt. */
+  prompt_dropped?: true;
 };
 
 export type HcpExtensionEventData = {
@@ -1167,6 +1198,8 @@ export const hcpHostAcceptedPayloadSchema = z
   .object({
     protocol_version: hcpVersionSchema,
     heartbeat_interval_seconds: z.number().int().positive(),
+    // Health sampling may spawn a short OS query; the floor keeps it a low-frequency report.
+    machine_health_interval_seconds: z.number().int().min(60).max(86_400).optional(),
     resume: hcpHostResumeCursorSchema.optional(),
   })
   .strict();
@@ -1178,11 +1211,33 @@ export const hcpHostRejectedPayloadSchema = z
   })
   .strict();
 
+const byteCountSchema = z.number().int().nonnegative();
+
+export const hcpMachineHealthSchema = z
+  .object({
+    sampled_at: timestampSchema,
+    cpu: z.object({ load_average_1m: z.number().nonnegative(), logical_cores: z.number().int().positive() }).strict().optional(),
+    memory: z.object({
+      total_bytes: byteCountSchema,
+      available_bytes: byteCountSchema,
+      pressure: z.enum(["normal", "warning", "critical"]),
+    }).strict(),
+    disks: z.array(z.object({
+      workspace_ids: z.array(nonEmptyStringSchema).max(128),
+      includes_runner_home: z.boolean(),
+      total_bytes: byteCountSchema,
+      free_bytes: byteCountSchema,
+    }).strict()).max(129),
+    conditions: z.array(z.enum(["memory_low", "disk_low"])).max(2),
+  })
+  .strict();
+
 export const hcpHostHeartbeatPayloadSchema = z
   .object({
     host_id: nonEmptyStringSchema,
     status: z.enum(["online", "degraded", "draining"]),
     active_sessions: z.number().int().nonnegative(),
+    machine_health: hcpMachineHealthSchema.optional(),
   })
   .strict();
 
@@ -2498,6 +2553,37 @@ export const harnessContextUsageSchema = z.discriminatedUnion("status", [
   harnessContextUsageBaseSchema.extend({status: z.literal("unavailable"), reason: z.string().min(1).max(512).optional()}).strict(),
 ]);
 
+/**
+ * The context HCP carried into a replacement native conversation. `full` replays every
+ * retained item as conversation messages; `partial` replays messages but omits items the
+ * new conversation cannot accept (for example encrypted reasoning or tool records);
+ * `empty` carries nothing, either because nothing usable was retained (`native_history`)
+ * or because no history source exists (`none`).
+ */
+export const harnessNativeHistorySeedSchema = z.object({
+  fidelity: z.enum(["full", "partial", "empty"]),
+  source: z.enum(["native_history", "none"]),
+  message_count: z.number().int().nonnegative().max(100_000),
+  omitted_item_count: z.number().int().nonnegative().max(1_000_000),
+}).strict().refine(seed => seed.fidelity === "empty"
+  ? seed.message_count === 0 && (seed.source === "native_history" || seed.omitted_item_count === 0)
+  : seed.source === "native_history" && seed.message_count > 0 && (seed.fidelity === "full") === (seed.omitted_item_count === 0),
+  "Seed fidelity must match its history source and its retained and omitted counts.");
+export type HarnessNativeHistorySeed = z.infer<typeof harnessNativeHistorySeedSchema>;
+
+/**
+ * HCP replaced a retained native conversation whose history the provider can no longer
+ * continue. The continuation key now binds `native_reference`; `previous_native_reference`
+ * is retired. Emitted once per durable replacement, before the turn is retried on it.
+ */
+export const harnessNativeConversationReplacementSchema = z.object({
+  reason: z.enum(["encrypted_content_rejected", "session_missing"]),
+  previous_native_reference: nonEmptyStringSchema.max(512),
+  native_reference: nonEmptyStringSchema.max(512),
+  seed: harnessNativeHistorySeedSchema,
+}).strict().refine(value => value.native_reference !== value.previous_native_reference, "A replacement needs a new native conversation.");
+export type HarnessNativeConversationReplacement = z.infer<typeof harnessNativeConversationReplacementSchema>;
+
 const legacyHarnessUsageSnapshotSchema = z
   .object({
     scope: z.enum(["turn", "conversation"]).optional(),
@@ -2548,6 +2634,7 @@ export const harnessTurnFinalOutputSchema = z
       .optional(),
     usage: harnessUsageSnapshotSchema.optional(),
     exit_reason: nonEmptyStringSchema.optional(),
+    prompt_dropped: z.literal(true).optional(),
   })
   .strict();
 
@@ -2992,8 +3079,10 @@ function schemaForKnownEventType(eventType: KnownHcpEventType): z.ZodType<unknow
   if (eventType === "runtime.warning" || eventType === "runtime.error") {
     return runtimeDiagnosticEventDataSchema;
   }
+  // A completed turn necessarily delivered its prompt.
+  if (eventType === "turn.completed") return turnTerminalEventDataSchema.refine(data => data.final_output.prompt_dropped === undefined,
+    {message: "A completed turn cannot report a dropped prompt.", path: ["final_output", "prompt_dropped"]});
   if (
-    eventType === "turn.completed" ||
     eventType === "turn.failed" ||
     eventType === "turn.aborted" ||
     eventType === "turn.cancelled"
@@ -3057,6 +3146,7 @@ function schemaForKnownEventType(eventType: KnownHcpEventType): z.ZodType<unknow
   if (eventType === "settings.options.effective") return harnessEffectiveModelOptionsSchema;
   if (eventType === "settings.tools.effective") return harnessEffectiveToolSelectionSchema;
   if (eventType === "native.work.updated") return z.object({work: harnessNativeWorkRecordSchema}).strict();
+  if (eventType === "native.conversation.replaced") return harnessNativeConversationReplacementSchema;
   if (eventType === "native.goal.observed") return harnessNativeGoalTranscriptSchema;
   if (eventType === "native.goal.updated") return harnessNativeGoalRecordSchema;
   if (eventType === "native.execution.admitted") return z.object({source: z.literal("native"), scope: z.literal("root"),

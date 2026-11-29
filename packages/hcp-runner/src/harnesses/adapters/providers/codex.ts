@@ -35,8 +35,10 @@ import {
   nativeExecutionCapabilities,
   validateNativeStart,
 } from "./native-turn.js";
-import { runCodexTurn, runRetainedCodexTurn, initializeCodexConversation, materializeEmptyCodexConversation, type CodexRuntimeLease } from "./codex-runtime.js";
+import type { NativeTurnLimits } from "./native-turn-monitor.js";
+import { runCodexTurn, runRetainedCodexTurn, initializeCodexConversation, materializeEmptyCodexConversation, openReplacementCodexConversation, type CodexRuntimeLease } from "./codex-runtime.js";
 import {CodexRpc} from "./codex-rpc.js";
+import {describeProviderReleases, providerHasFeature, providerSupport} from "../../provider-releases.js";
 import {CodexOwnedWork} from "./codex-work.js";
 import {forkRetainedCodexWork, readRetainedCodexHistory, reconcileRetainedCodexWork} from "./codex-retained-history.js";
 import {readCodexSettingsNotification} from "./codex-settings.js";
@@ -50,11 +52,9 @@ const retainedProfiles = [
   {id: "interactive", runtime_lifetime: "session", native_work: true, session_events: true, mcp_attachments: true, native_owner_closure: "owned_session" as const, root_interrupt_effect: "root_only", root_settings_readback: true, approval_prompt_filter: true, sandbox_options: ["network_access", "writable_roots"] as Array<"network_access" | "writable_roots">, writable_roots_enforcement: "os_sandbox" as const, native_approval_review: true, native_plan_observations: ["snapshot"] as Array<"snapshot">, native_plan_proposals: true, native_reasoning_segments: true, native_goals: true, native_execution_outcomes: true, empty_conversation: true, native_work_history: "live_owner", idle_configuration_transition: true,
     retained_native_work_history: true, native_work_fork: true, native_work_terminal_reconciliation: true, native_feedback: nativeFeedback},
 ] as const;
-/** Codex CLI versions verified for the retained app-server profiles; other versions publish no execution profiles. */
-export const CODEX_RETAINED_PROFILE_VERSIONS = ["0.160.0", "0.160.1", "0.161.0"] as const;
+/** Retained app-server profiles exist only on releases the provider manifest marks `supported`. */
 function retainedVersion(version: string | undefined): boolean {
-  const match = /^codex-cli (\S+)$/.exec(version ?? "");
-  return !!match && (CODEX_RETAINED_PROFILE_VERSIONS as readonly string[]).includes(match[1]!);
+  return providerSupport("codex", version) === "supported";
 }
 /** Capabilities a ready probe publishes for the reported `codex --version` line. */
 export function codexExecutionCapabilities(version: string | undefined): HarnessExecutionCapabilities {
@@ -63,7 +63,8 @@ export function codexExecutionCapabilities(version: string | undefined): Harness
 export type CodexHarnessAdapterOptions = {
   processSpawner?: CliProcessSpawner;
   probeTimeoutMs?: number;
-  turnTimeoutMs?: number;
+  /** Liveness limits for native turns; production uses NATIVE_TURN_LIMITS. */
+  turnLimits?: NativeTurnLimits;
   processKillGraceMs?: number;
 };
 export class CodexHarnessAdapter implements HarnessAdapter {
@@ -108,7 +109,7 @@ export class CodexHarnessAdapter implements HarnessAdapter {
     this.#processKillGraceMs = options.processKillGraceMs ?? 1_000;
     this.#turns = new NativeTurns(
       "codex",
-      options.turnTimeoutMs ?? 10 * 60 * 1000,
+      options.turnLimits,
     );
   }
   async probe(provider: ProviderInstanceConfig): Promise<ProviderDriverStatus> {
@@ -248,7 +249,7 @@ export class CodexHarnessAdapter implements HarnessAdapter {
       const version = await this.#runProcess(input.provider.executable_path ?? "codex", ["--version"],
         {cwd: input.payload.cwd, env: providerEnvironment(input.provider)}, this.#probeTimeoutMs);
       if (version.timedOut || version.exitCode !== 0 || !retainedVersion(firstLine(version.stdout)))
-        throw new HarnessAdapterError("native_profile_unsupported", `Persistent Codex requires the verified ${CODEX_RETAINED_PROFILE_VERSIONS.slice(0, -1).join(", ")} or ${CODEX_RETAINED_PROFILE_VERSIONS.at(-1)} app-server protocol.`);
+        throw new HarnessAdapterError("native_profile_unsupported", `Persistent Codex requires the verified ${describeProviderReleases("codex", "supported")} app-server protocol.`);
       if (this.#closed) throw new HarnessAdapterError("runner_closed", "Codex runtime owner closed during its version probe.");
       if (!input.emitSessionEvent || !input.registerSessionInteractions)
         throw new HarnessAdapterError("native_session_owner_required", "Interactive Codex requires registered session observation and interaction owners.");
@@ -256,7 +257,7 @@ export class CodexHarnessAdapter implements HarnessAdapter {
         {...process.env, ...providerEnvironment(input.provider)});
       const work = new CodexOwnedWork(rpc, input);
       const callbacks = new CodexWorkCallbacks(rpc, work, input);
-      const lease: CodexRuntimeLease = {initialized: false, rpc, work, callbacks, goalMutationOrigins: firstLine(version.stdout) === "codex-cli 0.161.0"};
+      const lease: CodexRuntimeLease = {initialized: false, rpc, work, callbacks, goalMutationOrigins: providerHasFeature("codex", "codex_goal_mutation_origins", firstLine(version.stdout))};
       lease.closeSettings = rpc.observeNotifications(message => {
         if (message.method === "thread/settings/updated") {
           const readback = readCodexSettingsNotification(message);
@@ -289,7 +290,7 @@ export class CodexHarnessAdapter implements HarnessAdapter {
   async sendTurn(
     input: HarnessAdapterTurnInput,
   ): Promise<HarnessAdapterEvent[]> {
-    return this.#turns.run(input, async (request, signal, emit) => {
+    return this.#turns.run(input, async (request, signal, emit, monitor) => {
       await this.validateStart({
         payload: request.startPayload,
         provider: request.provider,
@@ -297,10 +298,12 @@ export class CodexHarnessAdapter implements HarnessAdapter {
       if (request.startPayload.execution_profile === "interactive") {
         const lease = this.#leases.get(request.payload.session_id);
         if (!lease) throw new HarnessAdapterError("native_session_unavailable", "The persistent native owner is unavailable.");
-        return runRetainedCodexTurn(request, signal, emit, lease);
+        // The runner rebinds a replaced conversation; the owner then resumes the new thread on its transport.
+        if (lease.started && lease.started.thread.id !== request.session.native_thread_id) delete lease.started;
+        return runRetainedCodexTurn(request, signal, emit, monitor, lease);
       }
-      return runCodexTurn(request, signal, emit);
-    });
+      return runCodexTurn(request, signal, emit, monitor);
+    }, openReplacementCodexConversation);
   }
   async cancelTurn(
     input: HarnessAdapterCancelInput,

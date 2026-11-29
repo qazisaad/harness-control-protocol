@@ -21,7 +21,9 @@ async function revision() {
   }}, {dir: request.cwd, includeSubagents: false});
   return hash.digest('hex');
 }
-if (request.kind === 'read') {
+if (request.kind === 'read' && request.allowMissing && !(await getSessionInfo(request.sessionId, {dir: request.cwd}))) {
+  process.stdout.write(JSON.stringify({missing: true}));
+} else if (request.kind === 'read') {
   const before = await revision();
   const info = await getSessionInfo(request.sessionId, {dir: request.cwd});
   if (!info) throw new Error('Session unavailable');
@@ -49,7 +51,8 @@ if (request.kind === 'read') {
 
 /** Session helpers run in the owning provider's environment; process-global account switching is forbidden. */
 export async function claudeSessionHelper(provider: ProviderInstanceConfig, cwd: string,
-  request: {kind: "read" | "fork"; sessionId: string; upToMessageId?: string} | {kind: "subagent_read"; sessionId: string; agentId: string}, signal?: AbortSignal): Promise<unknown> {
+  request: {kind: "read"; sessionId: string; allowMissing?: true} | {kind: "fork"; sessionId: string; upToMessageId?: string}
+    | {kind: "subagent_read"; sessionId: string; agentId: string}, signal?: AbortSignal): Promise<unknown> {
   signal?.throwIfAborted();
   const processHandle = new NativeProcess(process.execPath, ["--input-type=module", "-e", script], cwd,
     {...process.env, ...provider.env, ...(provider.home ? {CLAUDE_CONFIG_DIR: provider.home} : {})});

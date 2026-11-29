@@ -11,6 +11,8 @@ import {
   type HarnessAdapterTurnInput,
 } from "../types.js";
 import { turnFailedEvent, validateConfigurationInheritance, validateInstructionRoles } from "./shared.js";
+import { NATIVE_TURN_LIMITS, NativeTurnMonitor, NativeTurnStalledError, type NativeTurnLimits } from "./native-turn-monitor.js";
+import { NativeHistoryUnusableError, type OpenedNativeConversation } from "./native-history.js";
 
 export function nativeExecutionCapabilities(
   driver: "codex" | "claude",
@@ -111,10 +113,22 @@ type RunningTurn = {
   done: Promise<void>;
 };
 
+/** Opens and seeds a fresh native conversation for a turn whose bound history is unusable. */
+export type OpenNativeReplacement = (input: HarnessAdapterTurnInput, failure: NativeHistoryUnusableError, signal: AbortSignal) => Promise<OpenedNativeConversation>;
+
+// Evidence that an attempt already acted in the native conversation; repeating it could duplicate effects.
+const NATIVE_ACTIVITY_EVENTS = new Set(["content.delta", "command.started", "file_change.started", "mcp_tool.started", "approval.requested",
+  "input.requested", "user_input.requested", "native.work.updated", "tool.progress", "turn.proposed.delta"]);
+function nativeActivity(event: HarnessAdapterEvent): boolean {
+  return NATIVE_ACTIVITY_EVENTS.has(event.event_type)
+    || event.event_type.startsWith("item.") && event.data.item_type !== "userMessage" && event.data.item_type !== "user_message";
+}
+
 export type NativeTurn = (
   input: HarnessAdapterTurnInput,
   signal: AbortSignal,
   emit: (event: HarnessAdapterEvent) => void,
+  monitor: NativeTurnMonitor,
 ) => Promise<HarnessTurnFinalOutput>;
 
 /** Owns terminal decisions after the provider runtime has finished cleanup. */
@@ -129,12 +143,13 @@ export class NativeTurns {
 
   constructor(
     readonly driver: string,
-    readonly timeoutMs: number,
+    readonly limits: NativeTurnLimits = NATIVE_TURN_LIMITS,
   ) {}
 
   async run(
     input: HarnessAdapterTurnInput,
     execute: NativeTurn,
+    openReplacement?: OpenNativeReplacement,
   ): Promise<HarnessAdapterEvent[]> {
     const { session_id: sessionId, turn_id: turnId } = input.payload;
     if (this.#closed) throw new HarnessAdapterError("runner_closed", "Native turn owner is closed.");
@@ -150,7 +165,7 @@ export class NativeTurns {
         "The session already has an active turn.",
       );
     }
-    if (!["codex", "claude", "opencode"].includes(this.driver) && this.#usedSessions.has(sessionId)) {
+    if (!["codex", "claude", "opencode", "acp"].includes(this.driver) && this.#usedSessions.has(sessionId)) {
       throw new HarnessAdapterError(
         "session_turn_limit",
         "This provider profile supports one turn per session; native multi-turn sessions are not implemented.",
@@ -163,18 +178,39 @@ export class NativeTurns {
       finish = resolve;
     });
     this.#active.set(sessionId, { id: turnId, controller, done });
-    const timeout = setTimeout(
-      () => controller.abort("timeout"),
-      this.timeoutMs,
-    );
+    // A stalled turn stops through the same abort path as a user cancel, so cleanup is shared.
+    const monitor = new NativeTurnMonitor(this.limits, failure => controller.abort(failure));
     const events: HarnessAdapterEvent[] = [];
+    let acted = false;
     const emit = (event: HarnessAdapterEvent): void => {
       if (controller.signal.aborted) return;
+      if (nativeActivity(event)) acted = true;
+      monitor.observe(event);
       if (input.emitEvent) input.emitEvent(event);
       else events.push(event);
     };
+    // Only an adapter that tracks prompt delivery can prove the native agent never recorded it.
+    const dropped = (event: HarnessAdapterEvent): HarnessAdapterEvent => monitor.promptDropped
+      ? {...event, data: {...event.data, final_output: {...event.data.final_output as HarnessTurnFinalOutput, prompt_dropped: true}}} : event;
     try {
-      const output = await execute(input, controller.signal, emit);
+      let attempt = input;
+      let output: HarnessTurnFinalOutput;
+      for (;;) {
+        try {output = await execute(attempt, controller.signal, emit, monitor); break;}
+        catch (error) {
+          // Recovery is runner-owned and bounded by its durable receipt; an attempt that
+          // already acted, or a goal/compaction/MCP-continuation turn, keeps its failure.
+          if (!(error instanceof NativeHistoryUnusableError) || !openReplacement || !attempt.replaceNativeHistory || acted
+            || controller.signal.aborted || attempt.payload.goal || attempt.payload.action === "compact" || attempt.mcpContinuation) throw error;
+          const failed = attempt;
+          const replaced = await attempt.replaceNativeHistory(error, () => openReplacement(failed, error, controller.signal));
+          if (replaced.outcome === "spent") throw error;
+          const {opened} = replaced;
+          attempt.session.native_thread_id = opened.native_reference;
+          if (opened.native_fresh) attempt.session.native_fresh = true; else delete attempt.session.native_fresh;
+          attempt = opened.prompt === undefined ? attempt : {...attempt, payload: {...attempt.payload, input: opened.prompt}};
+        }
+      }
       if (!controller.signal.aborted) {
         events.push({
           event_type: "turn.completed",
@@ -184,7 +220,7 @@ export class NativeTurns {
       }
     } catch (error: unknown) {
       if (!controller.signal.aborted) {
-        events.push(
+        events.push(dropped(
           turnFailedEvent(
             turnId,
             "provider_error",
@@ -195,21 +231,17 @@ export class NativeTurns {
               ? error.message
               : "Provider runtime failed; inspect local diagnostics.",
             false,
+            error instanceof NativeHistoryUnusableError ? error.details : undefined,
           ),
-        );
+        ));
       }
     } finally {
-      clearTimeout(timeout);
+      monitor.close();
       if (controller.signal.aborted) {
-        events.push(
-          controller.signal.reason === "timeout"
-            ? turnFailedEvent(
-                turnId,
-                "timeout",
-                `${this.driver}_turn_timeout`,
-                "Provider turn timed out.",
-                false,
-              )
+        const reason: unknown = controller.signal.reason;
+        events.push(dropped(
+          reason instanceof NativeTurnStalledError
+            ? turnFailedEvent(turnId, "timeout", reason.code, reason.message, false)
             : {
                 event_type: "turn.cancelled",
                 turn_id: turnId,
@@ -218,7 +250,7 @@ export class NativeTurns {
                   final_output: { exit_reason: "cancel_requested" },
                 },
               },
-        );
+        ));
       }
       try {
         if (input.emitEvent) {

@@ -8,6 +8,7 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import {isDeepStrictEqual} from "node:util";
 import { realpath } from "node:fs/promises";
 import { NativeProcess } from "./native-process.js";
+import { describeProviderReleases, providerSupport } from "../../provider-releases.js";
 import {fetchNativeResponse} from "./native-http.js";
 import { NativeTurns } from "./native-turn.js";
 import { NativeInteractions } from "../../native-interactions.js";
@@ -92,18 +93,12 @@ const executionCapabilities: HarnessExecutionCapabilities = {
   sandbox_modes: ["danger_full_access"], approval_policies: ["ask", "auto_edits", "full_access"],
 };
 
-/** Oldest release of the HTTP/SSE contract this adapter implements; newer releases are accepted within the same major version. */
-export const OPENCODE_MINIMUM_VERSION = {major: 1, minor: 3, patch: 15} as const;
-const openCodeMinimumVersion = `${OPENCODE_MINIMUM_VERSION.major}.${OPENCODE_MINIMUM_VERSION.minor}.${OPENCODE_MINIMUM_VERSION.patch}`;
-/** The only release verified for the controlled execution profiles; other supported releases publish none. */
-export const OPENCODE_CONTROLLED_PROFILE_VERSION = "1.18.34";
-function supportedVersion(version: string | undefined): boolean {
-  const match = version?.match(/^(?:opencode\s+)?(\d+)\.(\d+)\.(\d+)(?:[-+][^\s]+)?$/);
-  if (!match || match[1] !== String(OPENCODE_MINIMUM_VERSION.major)) return false;
-  const [minor, patch] = [Number(match[2]), Number(match[3])];
-  return minor > OPENCODE_MINIMUM_VERSION.minor || (minor === OPENCODE_MINIMUM_VERSION.minor && patch >= OPENCODE_MINIMUM_VERSION.patch);
-}
-function controlledVersion(version: string | undefined): boolean {return version?.replace(/^opencode\s+/, "") === OPENCODE_CONTROLLED_PROFILE_VERSION;}
+/** Releases of the HTTP/SSE contract this adapter implements: every class but `unsupported` in the provider manifest. */
+function supportedVersion(version: string | undefined): boolean {return providerSupport("opencode", version) !== "unsupported";}
+/** Controlled execution profiles exist only on releases the provider manifest marks `supported`. */
+function controlledVersion(version: string | undefined): boolean {return providerSupport("opencode", version) === "supported";}
+const supportedReleases = describeProviderReleases("opencode", "graceful");
+const controlledReleases = describeProviderReleases("opencode", "supported");
 /** Capabilities a probe publishes for the reported `opencode --version` line; undefined when this adapter does not support that release. */
 export function openCodeExecutionCapabilities(version: string | undefined): HarnessExecutionCapabilities | undefined {
   if (!supportedVersion(version)) return undefined;
@@ -245,7 +240,7 @@ export class OpenCodeHarnessAdapter implements HarnessAdapter {
   readonly #modelCatalog: NonNullable<OpenCodeHarnessAdapterOptions["modelCatalog"]>;
   readonly #controlledStorageRoot: string | undefined;
   readonly #runtimes = new Map<string, OpenCodeRuntime>();
-  readonly #turns = new NativeTurns("opencode", 10 * 60_000);
+  readonly #turns = new NativeTurns("opencode");
 
   constructor(options: OpenCodeHarnessAdapterOptions = {}) {
     this.#runtimeFactory = options.runtimeFactory ?? startOpenCodeRuntime;
@@ -288,7 +283,7 @@ export class OpenCodeHarnessAdapter implements HarnessAdapter {
       available: supportedVersion(version),
       status: supportedVersion(version) ? "ready" : "unavailable",
       ...(capabilities ? {execution_capabilities: capabilities} :
-        {message: `This OpenCode adapter requires the ${openCodeMinimumVersion}+ HTTP/SSE contract within major version ${OPENCODE_MINIMUM_VERSION.major}.`}),
+        {message: `This OpenCode adapter requires the HTTP/SSE contract of release ${supportedReleases}.`}),
       ...(version ? { version } : {}),
       models,
       ...(catalogUnavailable ? {message: "OpenCode is installed; its native model catalog is unavailable."} : {}),
@@ -615,9 +610,9 @@ async function startOpenCodeRuntime(input: OpenCodeRuntimeStartInput): Promise<O
   const probe = await runProbe(input.executable, [...input.launchArgs, "--version"],
     {env: input.env}, DEFAULT_PROBE_TIMEOUT_MS);
   if (probe.timedOut || probe.error || probe.exitCode !== 0 || !supportedVersion(firstLine(probe.stdout)))
-    throw new HarnessAdapterError("provider_version_unsupported", `A readable OpenCode ${openCodeMinimumVersion}+ runtime within major version ${OPENCODE_MINIMUM_VERSION.major} is required before launch.`);
+    throw new HarnessAdapterError("provider_version_unsupported", `A readable OpenCode runtime of release ${supportedReleases} is required before launch.`);
   if ((input.controlled || input.interactive) && !controlledVersion(firstLine(probe.stdout)))
-    throw new HarnessAdapterError("configuration_isolation_unsupported", `Controlled configuration and interactive permissions require the verified OpenCode ${OPENCODE_CONTROLLED_PROFILE_VERSION} runtime.`);
+    throw new HarnessAdapterError("configuration_isolation_unsupported", `Controlled configuration and interactive permissions require the verified OpenCode ${controlledReleases} runtime.`);
   const ownedTools = input.workOwner?.mcpToolsets?.some(set => set.tools.length) ? await openCodeOwnedToolServer() : undefined;
   let ownedPolicy: Awaited<ReturnType<typeof openCodeOwnedPolicyServer>> | undefined;
   try {if (input.workOwner && input.approvalOptions) ownedPolicy = await openCodeOwnedPolicyServer();}

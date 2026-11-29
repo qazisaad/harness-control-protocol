@@ -6,6 +6,12 @@ import {join} from "node:path";
 import type {Query, SDKMessage, SDKUserMessage, Options} from "@anthropic-ai/claude-agent-sdk";
 import type {HcpSessionStartPayload, HarnessNativePolicyReadback} from "@harness-control/protocol";
 import {PersistentClaudeSession} from "./adapters/providers/claude-session.js";
+import {NATIVE_TURN_LIMITS, NativeTurnMonitor} from "./adapters/providers/native-turn-monitor.js";
+
+async function withMonitor<T>(run: (monitor: NativeTurnMonitor) => Promise<T>): Promise<T> {
+  const monitor = new NativeTurnMonitor(NATIVE_TURN_LIMITS, () => assert.fail("The idle-policy turn must not stall."));
+  try {return await run(monitor);} finally {monitor.close();}
+}
 import type {ClaudeQueryFactory} from "./adapters/providers/claude-runtime.js";
 import {RunnerConfigSchema} from "../config/index.js";
 
@@ -44,9 +50,10 @@ async function fixture(policy: HcpSessionStartPayload["approval_policy"] = "ask"
       }}) as unknown as Query;
   };
   const runtime = new PersistentClaudeSession({payload: structuredClone(initial), provider, emitSessionEvent() {}, registerSessionInteractions() {}}, factory);
-  const run = (payload = runtime.start.payload, model?: string) => runtime.run({startPayload: payload, provider,
+  const run = (payload = runtime.start.payload, model?: string) => withMonitor(monitor => runtime.run({startPayload: payload, provider,
     session: {adapter_session_id: "session", native_thread_id: runtime.nativeId},
-    payload: {session_id: "session", turn_id: `turn-${prompts.length}`, input: "fixture", ...(model ? {model_selection: {model}} : {})}}, new AbortController().signal, () => {});
+    payload: {session_id: "session", turn_id: `turn-${prompts.length}`, input: "fixture", ...(model ? {model_selection: {model}} : {})}}, new AbortController().signal, () => {},
+    monitor));
   await run();
   const next = (policy: HcpSessionStartPayload["approval_policy"]) => ({...structuredClone(runtime.start.payload), approval_policy: policy});
   const update = (payload: HcpSessionStartPayload, beginMutation = () => {}, commit = (_: HarnessNativePolicyReadback) => {}, signal = new AbortController().signal) =>

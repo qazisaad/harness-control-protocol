@@ -9,6 +9,7 @@ import {
   parseHcpEnvelope,
   parseHcpHostAcceptedPayload,
   parseHcpHostCapabilitiesUpdatedPayload,
+  parseHcpHostHeartbeatPayload,
   parseHcpHostHelloPayload,
   parseHcpHarnessEventPayload,
   parseHcpMessage,
@@ -25,6 +26,7 @@ import {
   type LocalCapabilityLease,
   type McpServerAttachment,
   hcpProviderSetupResultPayloadSchema,
+  hcpHarnessEventPayloadSchema,
   hcpProviderSetupSchema,
   providerAuthSnapshotSchema,
 } from "../src/index.js";
@@ -187,6 +189,22 @@ describe("HCP protocol runtime parsing", () => {
       }),
       parseHcpMessage,
     );
+  });
+
+  it("carries opt-in machine health on heartbeats with a low-frequency floor", () => {
+    const health = {
+      sampled_at: "2026-11-29T00:00:00.000Z",
+      cpu: { load_average_1m: 1.5, logical_cores: 8 },
+      memory: { total_bytes: 16e9, available_bytes: 2e8, pressure: "critical" },
+      disks: [{ workspace_ids: ["repo"], includes_runner_home: true, total_bytes: 5e11, free_bytes: 1e9 }],
+      conditions: ["memory_low", "disk_low"],
+    };
+    assert.deepEqual(parseHcpHostHeartbeatPayload({ host_id: "h", status: "degraded", active_sessions: 0, machine_health: health }).machine_health, health);
+    assert.equal(parseHcpHostHeartbeatPayload({ host_id: "h", status: "online", active_sessions: 1 }).machine_health, undefined);
+    assert.throws(() => parseHcpHostHeartbeatPayload({ host_id: "h", status: "online", active_sessions: 0, machine_health: { ...health, conditions: ["cpu_hot"] } }), ZodError);
+    assert.throws(() => parseHcpHostHeartbeatPayload({ host_id: "h", status: "online", active_sessions: 0, machine_health: { ...health, memory: { ...health.memory, available_bytes: -1 } } }), ZodError);
+    assert.equal(parseHcpHostAcceptedPayload({ protocol_version: HCP_VERSION, heartbeat_interval_seconds: 30, machine_health_interval_seconds: 300 }).machine_health_interval_seconds, 300);
+    assert.throws(() => parseHcpHostAcceptedPayload({ protocol_version: HCP_VERSION, heartbeat_interval_seconds: 30, machine_health_interval_seconds: 5 }), ZodError);
   });
 
   it("rejects extra fields in external messages", () => {
@@ -504,5 +522,28 @@ describe("HCP protocol runtime parsing", () => {
       },
       parseMcpServerAttachment,
     );
+  });
+});
+
+describe("native conversation replacement", () => {
+  const event = (data: unknown) => hcpHarnessEventPayloadSchema.safeParse({session_id: "session", turn_id: "turn", sequence: 1,
+    created_at: "2026-11-29T00:00:00.000Z", event_type: "native.conversation.replaced", data});
+  const replacement = {reason: "encrypted_content_rejected", previous_native_reference: "old", native_reference: "new"};
+  it("accepts seeds whose fidelity matches their counts and source", () => {
+    for (const seed of [{fidelity: "full", source: "native_history", message_count: 4, omitted_item_count: 0},
+      {fidelity: "partial", source: "native_history", message_count: 4, omitted_item_count: 2},
+      {fidelity: "empty", source: "native_history", message_count: 0, omitted_item_count: 3},
+      {fidelity: "empty", source: "none", message_count: 0, omitted_item_count: 0}])
+      assert.equal(event({...replacement, seed}).success, true, JSON.stringify(seed));
+  });
+  it("rejects contradictory seeds and a replacement that keeps its native reference", () => {
+    for (const seed of [{fidelity: "full", source: "native_history", message_count: 4, omitted_item_count: 1},
+      {fidelity: "partial", source: "native_history", message_count: 4, omitted_item_count: 0},
+      {fidelity: "empty", source: "native_history", message_count: 1, omitted_item_count: 0},
+      {fidelity: "full", source: "none", message_count: 1, omitted_item_count: 0},
+      {fidelity: "empty", source: "none", message_count: 0, omitted_item_count: 1}])
+      assert.equal(event({...replacement, seed}).success, false, JSON.stringify(seed));
+    assert.equal(event({...replacement, native_reference: "old",
+      seed: {fidelity: "empty", source: "none", message_count: 0, omitted_item_count: 0}}).success, false);
   });
 });

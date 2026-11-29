@@ -79,7 +79,7 @@ hcp-runner connect https://your-app.example/hcp/runner
 # Choose detected agents, approve in your browser, then add folders in your app.
 ```
 
-Use the actual runner URL supplied by your app. There is no central HCP service. Guided setup saves endpoint-specific configuration, starts the runner, and reuses the same configuration on reconnect. Keep its terminal open. See the [public package contract](docs/public-packages.md), [SDK API](packages/hcp-sdk/README.md), and [standalone package example](examples/public-sdk.mjs). Before registry publication, `npm run release:check` builds and verifies installable release candidates.
+Use the actual runner URL supplied by your app. There is no central HCP service. Guided setup saves endpoint-specific configuration, starts the runner, and reuses the same configuration on reconnect. It runs in that terminal; `hcp-runner service install <url>` keeps it running in the background instead (see [background service](docs/background-service.md)). See the [public package contract](docs/public-packages.md), [SDK API](packages/hcp-sdk/README.md), and [standalone package example](examples/public-sdk.mjs). Before registry publication, `npm run release:check` builds and verifies installable release candidates.
 
 ## Develop from source
 

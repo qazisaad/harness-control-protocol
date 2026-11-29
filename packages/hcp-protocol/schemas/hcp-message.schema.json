@@ -6956,6 +6956,11 @@
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
             },
+            "machine_health_interval_seconds": {
+              "type": "integer",
+              "minimum": 60,
+              "maximum": 86400
+            },
             "resume": {
               "type": "object",
               "properties": {
@@ -7108,6 +7113,119 @@
               "type": "integer",
               "minimum": 0,
               "maximum": 9007199254740991
+            },
+            "machine_health": {
+              "type": "object",
+              "properties": {
+                "sampled_at": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                },
+                "cpu": {
+                  "type": "object",
+                  "properties": {
+                    "load_average_1m": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "logical_cores": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "load_average_1m",
+                    "logical_cores"
+                  ],
+                  "additionalProperties": false
+                },
+                "memory": {
+                  "type": "object",
+                  "properties": {
+                    "total_bytes": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "available_bytes": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "pressure": {
+                      "type": "string",
+                      "enum": [
+                        "normal",
+                        "warning",
+                        "critical"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "total_bytes",
+                    "available_bytes",
+                    "pressure"
+                  ],
+                  "additionalProperties": false
+                },
+                "disks": {
+                  "maxItems": 129,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "workspace_ids": {
+                        "maxItems": 128,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "includes_runner_home": {
+                        "type": "boolean"
+                      },
+                      "total_bytes": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "free_bytes": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": [
+                      "workspace_ids",
+                      "includes_runner_home",
+                      "total_bytes",
+                      "free_bytes"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "conditions": {
+                  "maxItems": 2,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "memory_low",
+                      "disk_low"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "sampled_at",
+                "memory",
+                "disks",
+                "conditions"
+              ],
+              "additionalProperties": false
             }
           },
           "required": [
@@ -23678,6 +23796,10 @@
                     "exit_reason": {
                       "type": "string",
                       "minLength": 1
+                    },
+                    "prompt_dropped": {
+                      "type": "boolean",
+                      "const": true
                     }
                   },
                   "additionalProperties": false
@@ -24394,6 +24516,10 @@
                     "exit_reason": {
                       "type": "string",
                       "minLength": 1
+                    },
+                    "prompt_dropped": {
+                      "type": "boolean",
+                      "const": true
                     }
                   },
                   "additionalProperties": false
@@ -25110,6 +25236,10 @@
                     "exit_reason": {
                       "type": "string",
                       "minLength": 1
+                    },
+                    "prompt_dropped": {
+                      "type": "boolean",
+                      "const": true
                     }
                   },
                   "additionalProperties": false
@@ -25826,6 +25956,10 @@
                     "exit_reason": {
                       "type": "string",
                       "minLength": 1
+                    },
+                    "prompt_dropped": {
+                      "type": "boolean",
+                      "const": true
                     }
                   },
                   "additionalProperties": false
@@ -41705,6 +41839,166 @@
             },
             "event_type": {
               "type": "string",
+              "const": "native.conversation.replaced"
+            },
+            "created_at": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            },
+            "data": {
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "enum": [
+                    "encrypted_content_rejected",
+                    "session_missing"
+                  ]
+                },
+                "previous_native_reference": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                "native_reference": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                "seed": {
+                  "type": "object",
+                  "properties": {
+                    "fidelity": {
+                      "type": "string",
+                      "enum": [
+                        "full",
+                        "partial",
+                        "empty"
+                      ]
+                    },
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "native_history",
+                        "none"
+                      ]
+                    },
+                    "message_count": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 100000
+                    },
+                    "omitted_item_count": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 1000000
+                    }
+                  },
+                  "required": [
+                    "fidelity",
+                    "source",
+                    "message_count",
+                    "omitted_item_count"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "reason",
+                "previous_native_reference",
+                "native_reference",
+                "seed"
+              ],
+              "additionalProperties": false,
+              "$id": "https://schemas.harness-control.local/hcp.v0/events/native.conversation.replaced.schema.json"
+            },
+            "raw": {
+              "type": "object",
+              "properties": {
+                "source": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "payload": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                }
+              },
+              "required": [
+                "source",
+                "payload"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "session_id",
+            "sequence",
+            "event_type",
+            "created_at",
+            "data"
+          ],
+          "additionalProperties": false
+        },
+        "metadata": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "version",
+        "sent_at",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "type": "string",
+          "const": "harness.event"
+        },
+        "version": {
+          "type": "string",
+          "const": "hcp.v0"
+        },
+        "sent_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "session_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "turn_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sequence": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "event_type": {
+              "type": "string",
               "const": "native.execution.admitted"
             },
             "created_at": {
@@ -42463,6 +42757,10 @@
                     "exit_reason": {
                       "type": "string",
                       "minLength": 1
+                    },
+                    "prompt_dropped": {
+                      "type": "boolean",
+                      "const": true
                     }
                   },
                   "additionalProperties": false

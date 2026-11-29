@@ -17,6 +17,24 @@ export type RpcMessage = z.infer<typeof messageSchema>;
 export class CodexRpcRequestError extends HarnessAdapterError {
   constructor(message: string, readonly nativeCode?: number) {super("codex_request_failed", message);}
 }
+/**
+ * The app-server never answered a client request within its deadline. Its outcome
+ * is unknown, so the request is not retried and the process is retired: a hung
+ * app-server must not hold the session's later requests.
+ */
+export class CodexRpcUnresponsiveError extends HarnessAdapterError {
+  constructor(readonly method: string, readonly deadlineMs: number) {
+    super("native_runtime_unresponsive", `Codex app-server did not answer ${method} within ${Math.round(deadlineMs / 1000)} s; the app-server was retired.`);
+  }
+}
+/** Initialize answers immediately on a healthy app-server; other control requests may load threads or MCP inventory. */
+export const CODEX_INITIALIZE_DEADLINE_MS = 30_000;
+export const CODEX_REQUEST_DEADLINE_MS = 120_000;
+export type CodexRequestOptions = {
+  signal?: AbortSignal;
+  /** Overrides the method's owned deadline; the app-server is retired when it expires. */
+  deadlineMs?: number;
+};
 export type RpcRequestContext = {readonly requestId: string | number};
 export type RpcRequestHandler = (
   params: unknown,
@@ -86,9 +104,12 @@ export class CodexRpc {
     );
   }
 
-  request(method: string, params: unknown, options?: {signal?: AbortSignal}): Promise<unknown> {
+  /** Every client request is bounded here, so no caller can await a hung app-server indefinitely. */
+  request(method: string, params: unknown, options?: CodexRequestOptions): Promise<unknown> {
     if (this.#failure) return Promise.reject(this.#failure);
     if (options?.signal?.aborted) return Promise.reject(options.signal.reason);
+    const deadlineMs = options?.deadlineMs ?? (method === "initialize" ? CODEX_INITIALIZE_DEADLINE_MS : CODEX_REQUEST_DEADLINE_MS);
+    if (!Number.isFinite(deadlineMs) || deadlineMs < 1) throw new RangeError("Codex request deadlines must be positive.");
     const id = this.#nextId++;
     return new Promise((resolve, reject) => {
       const signal = options?.signal;
@@ -97,7 +118,12 @@ export class CodexRpc {
         cleanup();
         reject(signal!.reason);
       };
-      const cleanup = () => {signal?.removeEventListener("abort", abort);};
+      // Failing the transport rejects this and every other pending request with the same typed cause.
+      const deadline = setTimeout(() => {
+        this.#fail(new CodexRpcUnresponsiveError(method, deadlineMs));
+        void this.process.stop();
+      }, deadlineMs);
+      const cleanup = () => {clearTimeout(deadline); signal?.removeEventListener("abort", abort);};
       this.#pending.set(id, { resolve, reject, cleanup });
       signal?.addEventListener("abort", abort, {once: true});
       this.#write({ id, method, params });

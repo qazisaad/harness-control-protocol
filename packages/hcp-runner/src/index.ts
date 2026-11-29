@@ -16,6 +16,9 @@ import { HarnessSessionManager } from "./harnesses/index.js";
 import { consoleLogger } from "./logs/index.js";
 import { connectMachine, parseConnectOptions } from "./connect.js";
 import { runProvidersCommand } from "./provider-setup/cli.js";
+import { runServiceCommand } from "./service/cli.js";
+import { writeRunnerReady } from "./service/ready.js";
+import { KeepAwake } from "./host/keep-awake.js";
 import { checkControlPlane, httpTestHooks } from "./control-plane-check/index.js";
 import { ALREADY_RUNNING, ConnectionOwnership, acquireStateOwnership, connectionDirectory, type StateOwnership } from "./ownership.js";
 import { createDevelopmentHmacProofSigner } from "./mcp/McpAttachmentClient.js";
@@ -133,12 +136,13 @@ export async function main(argv: string[] = process.argv.slice(2), home: string 
 
     try {
       const config = await loadRunnerConfig(configPath);
-      const ownership = ConnectionOwnership.acquire(connectionDirectory(config.control_plane_url, home));
+      const directory = connectionDirectory(config.control_plane_url, home);
+      const ownership = ConnectionOwnership.acquire(directory);
       if (ownership === "already_running") {
         console.error(ALREADY_RUNNING + " The requested config was not started.");
         return 1;
       }
-      try { return await runMachine(configPath); }
+      try { return await runMachine(configPath, directory); }
       finally { ownership.release(); }
     } catch (error) { console.error(error instanceof Error ? error.message : String(error)); return 1; }
   }
@@ -148,11 +152,15 @@ export async function main(argv: string[] = process.argv.slice(2), home: string 
     catch (error) { console.error(error instanceof Error ? error.message : String(error)); return 1; }
   }
 
+  if (command === "service" || command === "update") {
+    return runServiceCommand(command, argv.slice(1), home, RUNNER_VERSION);
+  }
+
   if (command === "check-control-plane") {
     return runControlPlaneCheck(argv.slice(1));
   }
 
-  console.log("Usage: hcp-runner <version|connect|pair|run|providers|check-control-plane>");
+  console.log("Usage: hcp-runner <version|connect|pair|run|service|update|providers|check-control-plane>");
   return command ? 1 : 0;
 }
 
@@ -208,13 +216,18 @@ async function runControlPlaneCheck(args: string[]): Promise<number> {
   return failed === 0 ? 0 : 1;
 }
 
-async function runMachine(configPath: string): Promise<number> {
+/** `connectionDir` is the directory whose ownership the caller holds; the ready marker goes there. */
+async function runMachine(configPath: string, connectionDir: string): Promise<number> {
   let connection: RunnerConnection | undefined;
   let stateOwnership: StateOwnership | undefined;
   let stopping = false;
+  // One owner of the sleep inhibitor for this process; it follows the running-turn count.
+  const keepAwake = new KeepAwake({ log: message => consoleLogger.info(message) });
+  let stopKeepAwake: (() => void) | undefined;
   const stop = (): void => {
     if (stopping) return;
     stopping = true;
+    keepAwake.close();
     if (!connection) process.exit(0);
     void connection.close().then(() => process.exit(0), (error: unknown) => {
       console.error(error instanceof Error ? error.message : String(error));
@@ -234,6 +247,7 @@ async function runMachine(configPath: string): Promise<number> {
       stateStore,
       ...(credential ? { mcpProofSigner: createDevelopmentHmacProofSigner(credential.mcp_proof_secret) } : {}),
     });
+    stopKeepAwake = harnessSessions.subscribeActiveTurns(count => keepAwake.update(count));
     connection = new RunnerConnection({
       config,
       runnerVersion: RUNNER_VERSION,
@@ -243,6 +257,8 @@ async function runMachine(configPath: string): Promise<number> {
       onLog: (message: string) => consoleLogger.info(message),
     });
     await connection.connect();
+    // The background service's health check: this version authenticated and connected.
+    await writeRunnerReady(connectionDir, RUNNER_VERSION);
     consoleLogger.info(`Runner '${config.runner_id}' connected to ${config.control_plane_url}.`);
     return await new Promise<number>(() => undefined);
   } finally {
@@ -250,6 +266,8 @@ async function runMachine(configPath: string): Promise<number> {
     finally {
       process.removeListener("SIGINT", stop);
       process.removeListener("SIGTERM", stop);
+      stopKeepAwake?.();
+      keepAwake.close();
       stateOwnership?.release();
     }
   }

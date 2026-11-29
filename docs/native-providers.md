@@ -11,79 +11,80 @@ For adopters choosing a provider and execution profile: what each built-in runne
 
 | Provider | Probe reports ready for | Execution profiles published for | Other ready versions publish | Runner installs |
 | --- | --- | --- | --- | --- |
-| Codex | any (authenticated) | `codex-cli 0.160.0`, `codex-cli 0.160.1`, `codex-cli 0.161.0` | same, without `execution_profiles` | `@openai/codex@0.161.0` |
+| Codex | any (authenticated) | `codex-cli 0.160.0`, `codex-cli 0.160.1` or `codex-cli 0.161.0` | same, without `execution_profiles` | `@openai/codex@0.161.0` |
 | Claude | any (authenticated) | any | no version gate | `@anthropic-ai/claude-code@2.1.289` |
-| OpenCode | `1.3.15`+ within major version 1 | `1.18.34` | same, without `configuration_inheritance_options`, `execution_profiles` | `opencode-ai@1.18.34` |
+| OpenCode | `1.3.15` or newer, below `2.0.0` | `1.18.34` | same, without `configuration_inheritance_options`, `execution_profiles` | `opencode-ai@1.18.34` |
+| ACP agent | any agent answering ACP protocol v1; `session_continuation` and `mcp_attachments` follow its initialize response | any | no version gate | none; configure the agent's command |
 
 ### Provider capabilities
 
-| Capability | Codex | Claude | OpenCode |
-| --- | --- | --- | --- |
-| `context_usage` | yes | yes | yes |
-| `portable_history` | yes | yes | yes |
-| `instruction_roles` | `system`, `developer` | `system` | `system` |
-| `configuration_inheritance_options` | — | — | user_settings: no; project_settings: no; hooks: no; mcp_servers: no; plugins: no |
-| `configuration_inheritance` | mcp_servers: no; plugins: no | user_settings: no; project_settings: no; hooks: no; mcp_servers: no; plugins: no | user_settings: yes; project_settings: yes; hooks: yes; mcp_servers: yes; plugins: yes |
-| `streaming` | yes | yes | yes |
-| `multi_turn` | yes | yes | yes |
-| `session_continuation` | yes | yes | yes |
-| `plan_mode` | yes | yes | yes |
-| `native_history` | yes | yes | yes |
-| `empty_conversation` | — | — | yes |
-| `file_inputs` | delivery: `file_context`; max_bytes: 50 MiB; max_files: 100 | delivery: `file_context`; max_bytes: 50 MiB; max_files: 100 | delivery: `file_context`; max_bytes: 50 MiB; max_files: 100 |
-| `owned_image_inputs` | max_bytes: 10 MiB; max_images: 100; max_total_bytes: 80 MiB; mime_types: `image/gif`, `image/jpeg`, `image/png`, `image/webp` | max_bytes: 10 MiB; max_images: 100; max_total_bytes: 80 MiB; mime_types: `image/gif`, `image/jpeg`, `image/png`, `image/webp` | max_bytes: 10 MiB; max_images: 100; max_total_bytes: 80 MiB; mime_types: `image/gif`, `image/jpeg`, `image/png`, `image/webp` |
-| `prompt_context` | yes | yes | yes |
-| `live_history_read` | yes | yes | yes |
-| `native_history_injection` | yes | no | no |
-| `history_pagination` | yes | yes | yes |
-| `conversation_rollback` | yes | yes | yes |
-| `conversation_fork` | yes | yes | yes |
-| `active_steering` | yes | yes | — |
-| `manual_compaction` | yes | yes | yes |
-| `content_retrieval` | yes | yes | yes |
-| `sandbox_modes` | `read_only`, `workspace_write`, `danger_full_access` | `read_only`, `workspace_write`, `danger_full_access` | `danger_full_access` |
-| `approval_policies` | `ask`, `auto_edits`, `full_access` | `ask`, `auto_edits`, `full_access` | `ask`, `auto_edits`, `full_access` |
+| Capability | Codex | Claude | OpenCode | ACP agent |
+| --- | --- | --- | --- | --- |
+| `context_usage` | yes | yes | yes | no |
+| `portable_history` | yes | yes | yes | no |
+| `instruction_roles` | `system`, `developer` | `system` | `system` | — |
+| `configuration_inheritance_options` | — | — | user_settings: no; project_settings: no; hooks: no; mcp_servers: no; plugins: no | — |
+| `configuration_inheritance` | mcp_servers: no; plugins: no | user_settings: no; project_settings: no; hooks: no; mcp_servers: no; plugins: no | user_settings: yes; project_settings: yes; hooks: yes; mcp_servers: yes; plugins: yes | — |
+| `streaming` | yes | yes | yes | yes |
+| `multi_turn` | yes | yes | yes | yes |
+| `session_continuation` | yes | yes | yes | yes |
+| `plan_mode` | yes | yes | yes | no |
+| `native_history` | yes | yes | yes | no |
+| `empty_conversation` | — | — | yes | yes |
+| `file_inputs` | delivery: `file_context`; max_bytes: 50 MiB; max_files: 100 | delivery: `file_context`; max_bytes: 50 MiB; max_files: 100 | delivery: `file_context`; max_bytes: 50 MiB; max_files: 100 | delivery: `file_context`; max_bytes: 50 MiB; max_files: 100 |
+| `owned_image_inputs` | max_bytes: 10 MiB; max_images: 100; max_total_bytes: 80 MiB; mime_types: `image/gif`, `image/jpeg`, `image/png`, `image/webp` | max_bytes: 10 MiB; max_images: 100; max_total_bytes: 80 MiB; mime_types: `image/gif`, `image/jpeg`, `image/png`, `image/webp` | max_bytes: 10 MiB; max_images: 100; max_total_bytes: 80 MiB; mime_types: `image/gif`, `image/jpeg`, `image/png`, `image/webp` | — |
+| `prompt_context` | yes | yes | yes | yes |
+| `live_history_read` | yes | yes | yes | no |
+| `native_history_injection` | yes | no | no | no |
+| `history_pagination` | yes | yes | yes | no |
+| `conversation_rollback` | yes | yes | yes | no |
+| `conversation_fork` | yes | yes | yes | no |
+| `active_steering` | yes | yes | — | no |
+| `manual_compaction` | yes | yes | yes | no |
+| `content_retrieval` | yes | yes | yes | yes |
+| `sandbox_modes` | `read_only`, `workspace_write`, `danger_full_access` | `read_only`, `workspace_write`, `danger_full_access` | `danger_full_access` | `danger_full_access` |
+| `approval_policies` | `ask`, `auto_edits`, `full_access` | `ask`, `auto_edits`, `full_access` | `ask`, `auto_edits`, `full_access` | `ask` |
 
 ### Execution profiles
 
-| Profile capability | Codex `isolated` | Codex `interactive` | Claude `isolated` | Claude `interactive` | OpenCode `isolated` | OpenCode `interactive` | OpenCode `background` |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `runtime_lifetime` | `turn` | `session` | `turn` | `session` | `session` | `session` | `session` |
-| `native_work` | no | yes | no | yes | no | no | yes |
-| `session_events` | no | yes | no | yes | no | no | yes |
-| `required_configuration_inheritance` | — | — | — | — | — | — | user_settings: no; project_settings: no; hooks: no; mcp_servers: no; plugins: no |
-| `native_owner_closure` | — | `owned_session` | — | `owned_session` | — | `owned_session` | `owned_session` |
-| `mcp_attachments` | — | yes | — | yes | — | yes | yes |
-| `empty_conversation` | — | yes | — | — | — | yes | — |
-| `root_settings_readback` | — | yes | — | yes | — | yes | yes |
-| `native_tool_selection` | — | — | — | scope: `root_builtins`; tools: `Read`, `Glob`, `Grep`, `TodoWrite` | — | — | — |
-| `approval_prompt_filter` | — | yes | — | — | — | — | — |
-| `native_permission_prompting` | — | — | — | `reject_unapproved` | — | — | — |
-| `native_permission_rules` | — | — | — | — | — | scope: `root`; matching: `ordered_glob`; permissions: `*`, `bash`, `edit`, `question`, `task`, `read`, `glob`, `grep`, `list`, `lsp`, `todowrite`, `todoread`, `skill`, `webfetch`, `websearch`, `codesearch`, `external_directory`, `doom_loop` | scope: `root_and_children`; matching: `ordered_glob`; permissions: `*`, `bash`, `edit`, `question`, `task`, `read`, `glob`, `grep`, `list`, `lsp`, `todowrite`, `todoread`, `skill`, `webfetch`, `websearch`, `codesearch`, `external_directory`, `doom_loop` |
-| `native_plan_proposals` | — | yes | — | — | — | — | — |
-| `native_plan_proposal_observations` | — | — | — | `tool_input` | — | — | — |
-| `native_reasoning_segments` | — | yes | — | — | — | — | — |
-| `native_plan_observations` | — | `snapshot` | — | `tool_input` | — | `snapshot` | `snapshot` |
-| `sandbox_options` | — | `network_access`, `writable_roots` | — | `writable_roots` | — | — | — |
-| `writable_roots_enforcement` | — | `os_sandbox` | — | `native_permissions` | — | — | — |
-| `native_approval_review` | — | yes | — | yes | — | — | — |
-| `native_approval_feedback` | — | — | — | `rejection` | — | — | — |
-| `native_goals` | — | yes | — | — | — | — | — |
-| `native_execution_outcomes` | — | yes | — | yes | — | — | — |
-| `native_goal_observations` | — | — | — | `native_transcript` | — | — | — |
-| `native_work_history` | — | `live_owner` | — | `live_owner` | — | — | `live_owner` |
-| `retained_native_work_history` | — | yes | — | yes | — | — | yes |
-| `native_work_fork` | — | yes | — | — | — | — | yes |
-| `native_work_terminal_reconciliation` | — | yes | — | — | — | — | — |
-| `idle_configuration_transition` | — | yes | — | yes | — | yes | — |
-| `native_policy_control` | — | — | — | `idle_native_owner` | — | — | — |
-| `idle_mcp_catalog_transition` | — | — | — | yes | — | yes | — |
-| `native_feedback` | — | owner: `live_conversation`; classifications: `bug`; diagnostics: yes | — | — | — | — | — |
-| `account_limit_observations` | — | — | — | `native_session` | — | — | — |
-| `native_async_output` | — | — | — | `session` | — | — | — |
-| `native_retry_observations` | — | — | — | `session` | — | — | — |
-| `mcp_detach` | — | — | — | `idle_session` | — | — | — |
-| `root_interrupt_effect` | — | `root_only` | — | `root_only` | — | `owned_work` | `owned_work` |
+| Profile capability | Codex `isolated` | Codex `interactive` | Claude `isolated` | Claude `interactive` | OpenCode `isolated` | OpenCode `interactive` | OpenCode `background` | ACP agent `isolated` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `runtime_lifetime` | `turn` | `session` | `turn` | `session` | `session` | `session` | `session` | `session` |
+| `native_work` | no | yes | no | yes | no | no | yes | no |
+| `session_events` | no | yes | no | yes | no | no | yes | no |
+| `required_configuration_inheritance` | — | — | — | — | — | — | user_settings: no; project_settings: no; hooks: no; mcp_servers: no; plugins: no | — |
+| `native_owner_closure` | — | `owned_session` | — | `owned_session` | — | `owned_session` | `owned_session` | `owned_session` |
+| `mcp_attachments` | — | yes | — | yes | — | yes | yes | yes |
+| `empty_conversation` | — | yes | — | — | — | yes | — | yes |
+| `root_settings_readback` | — | yes | — | yes | — | yes | yes | — |
+| `native_tool_selection` | — | — | — | scope: `root_builtins`; tools: `Read`, `Glob`, `Grep`, `TodoWrite` | — | — | — | — |
+| `approval_prompt_filter` | — | yes | — | — | — | — | — | — |
+| `native_permission_prompting` | — | — | — | `reject_unapproved` | — | — | — | — |
+| `native_permission_rules` | — | — | — | — | — | scope: `root`; matching: `ordered_glob`; permissions: `*`, `bash`, `edit`, `question`, `task`, `read`, `glob`, `grep`, `list`, `lsp`, `todowrite`, `todoread`, `skill`, `webfetch`, `websearch`, `codesearch`, `external_directory`, `doom_loop` | scope: `root_and_children`; matching: `ordered_glob`; permissions: `*`, `bash`, `edit`, `question`, `task`, `read`, `glob`, `grep`, `list`, `lsp`, `todowrite`, `todoread`, `skill`, `webfetch`, `websearch`, `codesearch`, `external_directory`, `doom_loop` | — |
+| `native_plan_proposals` | — | yes | — | — | — | — | — | — |
+| `native_plan_proposal_observations` | — | — | — | `tool_input` | — | — | — | — |
+| `native_reasoning_segments` | — | yes | — | — | — | — | — | — |
+| `native_plan_observations` | — | `snapshot` | — | `tool_input` | — | `snapshot` | `snapshot` | `snapshot` |
+| `sandbox_options` | — | `network_access`, `writable_roots` | — | `writable_roots` | — | — | — | — |
+| `writable_roots_enforcement` | — | `os_sandbox` | — | `native_permissions` | — | — | — | — |
+| `native_approval_review` | — | yes | — | yes | — | — | — | — |
+| `native_approval_feedback` | — | — | — | `rejection` | — | — | — | — |
+| `native_goals` | — | yes | — | — | — | — | — | — |
+| `native_execution_outcomes` | — | yes | — | yes | — | — | — | — |
+| `native_goal_observations` | — | — | — | `native_transcript` | — | — | — | — |
+| `native_work_history` | — | `live_owner` | — | `live_owner` | — | — | `live_owner` | — |
+| `retained_native_work_history` | — | yes | — | yes | — | — | yes | — |
+| `native_work_fork` | — | yes | — | — | — | — | yes | — |
+| `native_work_terminal_reconciliation` | — | yes | — | — | — | — | — | — |
+| `idle_configuration_transition` | — | yes | — | yes | — | yes | — | — |
+| `native_policy_control` | — | — | — | `idle_native_owner` | — | — | — | — |
+| `idle_mcp_catalog_transition` | — | — | — | yes | — | yes | — | — |
+| `native_feedback` | — | owner: `live_conversation`; classifications: `bug`; diagnostics: yes | — | — | — | — | — | — |
+| `account_limit_observations` | — | — | — | `native_session` | — | — | — | — |
+| `native_async_output` | — | — | — | `session` | — | — | — | — |
+| `native_retry_observations` | — | — | — | `session` | — | — | — | — |
+| `mcp_detach` | — | — | — | `idle_session` | — | — | — | — |
+| `root_interrupt_effect` | — | `root_only` | — | `root_only` | — | `owned_work` | `owned_work` | `unknown` |
 <!-- generated:provider-matrix:end -->
 
 How to read it:
@@ -107,7 +108,7 @@ Current integration and remaining work: [generic harness migration handoff](main
 
 ## Supported contract
 
-The runner uses Codex app-server over local stdio and Claude Agent SDK `0.3.267`. This replaces completion-only CLI output parsing. HCP still owns command receipts, session events, replay, and snapshots; provider runtimes own native execution. An ACP bridge is not included.
+The runner uses Codex app-server over local stdio and Claude Agent SDK `0.3.267`. This replaces completion-only CLI output parsing. HCP still owns command receipts, session events, replay, and snapshots; provider runtimes own native execution. Other local coding agents run through the one generic [ACP driver](#acp-agents).
 
 Codex's `interactive` profile initializes one transport and starts/resumes its native thread once per loaded HCP session. Root cancellation sends `turn/interrupt` for that owner's admitted native turn; only an observed interrupted terminal preserves the owner. Failed cancellation, policy/reviewer mismatch and provider death close or fence the transport. Other Codex versions publish no execution profiles, so sessions run under the default `isolated` profile. The approval reviewer is `user` by default; `native_auto` uses the native auto-reviewer. The interactive profile owns native child agents after root completion, including late progress, approvals/input, cancellation and terminal shutdown proof. Unknown child membership, autonomous roots and an unclosed root on process death fence unload.
 
@@ -119,7 +120,7 @@ This table describes how each adapter implements its declared capabilities. Supp
 | Text/reasoning streaming | Native delta notifications | SDK partial messages | Text/reasoning SSE deltas |
 | Tool activity | Items, commands/output, file changes, plan/diff updates | Tool-use/result item lifecycle | Tool arguments/output/errors and todo updates |
 | Final output | Successful native terminal plus final assistant item required | Successful typed result required | Message response plus session-idle event |
-| Usage | Native conversation token totals, explicitly scoped | Isolated turn totals; interactive query conversation totals, including cache counts and reported cost | Owned root-prompt step totals, with duplicate/order handling and uncertainty |
+| Usage | Native conversation token totals, explicitly scoped | Root billing per turn from `result.usage`; the cumulative `modelUsage`/cost ledger (children included) is `turn` only for a fresh process's first result, otherwise `conversation`, and `partial` after a resume | Owned root-prompt step totals, with duplicate/order handling and uncertainty |
 | Context measurements | Latest native request counters and reported model capacity, separate from conversation totals | Latest root-request counters and compaction post-token counts; capacity only from the actual root model's native usage entry | Final owned prompt response's last-request counters; validated model/variant; capacity from the matching connected native model catalog |
 | Approval policy | `ask` -> `untrusted`, `auto_edits` -> `on-request`, `full_access` -> `never` | `ask` -> `default`, `auto_edits` -> `acceptEdits`, `full_access` -> `bypassPermissions` | Explicit session rules for all three policies |
 | Model options | `reasoningEffort`; native model catalog | Native supported-model catalog and advertised effort levels; interactive effort updates and resets require effective native readback | Connected native model catalog, image capability and advertised variants; verified interactive/background prompts validate catalog support and confirm native model/variant observations |
@@ -157,7 +158,7 @@ Claude native MCP form elicitation uses the existing input request/response cont
 
 Unconfirmed task origin or unresolved background membership on owner death produces durable `closure_unconfirmed: true`. Native-work reads expose this even when no origin-bearing work record could safely be created. Restart, resume, conversation mutation and metadata retirement cannot erase the uncertainty or reclaim that execution owner. The current implementation quarantines such an owner; an authoritative native reconciliation/closure mechanism remains a separate migration gate. Process death alone cannot certify detached-work closure.
 
-Usage observations can declare `scope` (`turn` or `conversation`), `status` (`complete` or `partial`) and a provider source. Missing metadata is unknown, not complete turn usage. Input totals include cached and cache-creation input; these components are separately available. Output totals include reasoning tokens where the provider reports them separately. OpenCode counts only assistant steps whose native parent matches the admitted prompt, regardless of event order; duplicate steps do not inflate totals. Conflicting or unresolved observations remain partial. No observed owned steps means no usage claim. These counts do not describe context capacity, account quotas or application billing.
+Usage observations can declare `scope` (`turn` or `conversation`), `status` (`complete` or `partial`) and a provider source. Missing metadata is unknown, not complete turn usage. Input totals include cached and cache-creation input; these components are separately available. Output totals include reasoning tokens where the provider reports them separately. OpenCode counts only assistant steps whose native parent matches the admitted prompt, regardless of event order; duplicate steps do not inflate totals. Conflicting or unresolved observations remain partial. No observed owned steps means no usage claim. These counts do not describe context capacity, account quotas or application billing. Per-turn billing reads root `actor: "root"` / `scope: "turn"` snapshots. Claude's `modelUsage` and `total_cost_usd` are a cumulative per-process ledger: recent Claude Code restores earlier turns into it on resume and older versions restart it, so a resumed process reports it as `conversation`/`partial` and consumers must not add `conversation` snapshots across turns.
 
 `configuration_inheritance` describes permitted native user/project settings, hooks, inherited MCP servers and plugins separately. Omitted fields mean unknown enforcement. A start command can require specific values; unknown or different enforcement fails before native launch. `configuration_inheritance_options` advertises additional supported combinations; a request must match one combination, and omission retains the driver's default. The runner reports the selected full combination in `session.configured`. Selected runner-authorized MCP attachments are distinct from inherited MCP servers. Claude disables settings sources and all hooks, requires its requested workspace/permission mode, and verifies the selected MCP inventory and absence of inherited external plugins. CLI-bundled plugins must identify both `path: builtin` and their matching `name@builtin` source; incomplete or external entries fail. Codex disables inherited MCP/plugins; its other configuration sources are not yet claimed isolated.
 
@@ -179,6 +180,19 @@ Codex implements explicit retained-context injection with the conversation `inje
 
 Every conversation rollback returns `filesystem_undo: false`. Claude/OpenCode preserve their source transcript and create a replacement native conversation containing the verified retained prefix; native IDs can change. Apps coordinate their own filesystem checkpoints. OpenCode copies and verifies the source permission rules on forks rather than relying on native inheritance.
 
+### Unusable native history
+
+A native conversation can become impossible to continue: Codex resumes a thread whose stored encrypted reasoning the provider now rejects (`invalid_encrypted_content`), or Claude Code no longer stores the bound session. Retrying on that conversation cannot succeed, so the runner replaces it inside the failing turn when the session owns a retained continuation key:
+
+1. It writes a durable `pending` replacement intent (turn, reason, old native reference) on the conversation before creating anything.
+2. The adapter opens a fresh native conversation with the session's exact configuration and seeds it from history HCP can still prove. Codex reads the old thread's turns and injects their user/assistant text with `thread/inject_items`; encrypted reasoning, tool records, attachments, failed turns and messages above 32 KiB are left out, and at most the latest 256 KiB of messages is replayed. Claude reads whatever its session store still holds for the old id and sends it as recovered context with the retried prompt; when nothing is stored, the replacement starts empty.
+3. One atomic write moves the continuation key to the new native reference, records the `completed` receipt and journals `native.conversation.replaced` (`reason`, `previous_native_reference`, `native_reference`, `seed`). The binding never moves without that receipt; a generic save cannot forge or erase it.
+4. The turn is retried once on the replacement, as the same HCP turn.
+
+`seed.fidelity` is `full` (every retained item replayed), `partial` (messages replayed, some items omitted; `omitted_item_count` says how many) or `empty`. `seed.source: "none"` means no history source existed (Claude's session store was empty for that id). Apps should show the user that the conversation continued in a fresh native session and, for `partial` or `empty`, that earlier context may be missing; later starts must use the new `native_reference` as `expected_native_reference`.
+
+The replacement is bounded to one per failure cause per turn, durably: a replacement that fails the same way ends the turn with `native_history_unusable`, and a redelivered turn does not replace again even after a restart. A new turn may replace again. A crash between intent and completion leaves only the pending intent and the old binding; the next replacement supersedes it, and any native conversation created before the crash stays unreferenced. Recovery is skipped, and the turn fails with `native_history_unusable` and its typed `details`, when the turn already acted in the native conversation (streamed text, commands, tools, approvals, native work), for goal, compaction and MCP-continuation turns, for sessions without a continuation key, and for Claude's interactive profile, whose persistent native query is lost with the missing session.
+
 OpenCode also checks retained native permission rules against the original runner-authorized approval policy before resume, history reads, and native forks. Out-of-band permission changes fail instead of silently changing authority. Older retained entries without recorded approval metadata must first resume under their bound start policy before using offline conversation controls.
 
 Codex/Claude reject nonempty `launch_args` and unsupported/duplicate model options. Host-local executable/environment configuration remains trusted configuration, not a remote escape hatch. Codex routes supported native approval/input replies through the owning request; unhandled native requests fail honestly. Live tool-server detach remains unsupported.
@@ -186,6 +200,41 @@ Codex/Claude reject nonempty `launch_args` and unsupported/duplicate model optio
 OpenCode probe and launch reject unreadable versions and versions outside the supported range in the matrix. Restricted sandboxes and unknown model options fail before dispatch. Its default inherited configuration cannot satisfy isolation requirements. The verified 1.18.34 controlled configuration option disables all five inherited sources. Native task tools remain denied in isolated/interactive profiles; the explicitly selected background profile requires controlled configuration and routes selected MCP attachments through its owned native plugin. Fixtures verify the HTTP/SSE controls, not live-provider certification. See the native [permission semantics](https://opencode.ai/docs/permissions/) and the separate [v2 contract](https://opencode.ai/v2/docs/permissions).
 
 Controlled OpenCode also supports the pinned native public provider (`opencode`) without credentials. It preserves an empty native auth inventory and lets OpenCode select its anonymous catalog; it does not create an API credential. Every dispatch requires the exact connected native model and zero input, output and cache prices in the current catalog. Anonymous storage has a different binding from every API account, so removing or adding a credential cannot resume the other owner. Malformed credentials, OAuth entries, unhandled environment API credentials and other unauthenticated providers still refuse. Free model availability can change; choose a model from native discovery rather than assuming a permanent model name. `HCP_OPENCODE_ANONYMOUS_LIVE=1 node scripts/check-opencode-anonymous-live.mjs` exercises installed public SDK prompts, question/reply identity, retained history, fork, rollback and resume in private state. This is anonymous native acceptance, not proof of a paid account or remote OAuth flow.
+
+## ACP agents
+
+`driver_kind: "acp"` drives any local agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com) v1 over stdio, such as Gemini CLI, OpenCode, Kiro or an ACP bridge for another agent. There is one driver for all of them. It follows the ACP specification strictly and has no per-agent code: what an agent cannot do is declared unsupported and refused with a typed error, never patched around.
+
+Configure one provider instance per agent. The command must be explicit, because no executable name is implied:
+
+```json
+{"id": "gemini", "driver_kind": "acp", "display_name": "Gemini CLI",
+ "executable_path": "gemini", "launch_args": ["--experimental-acp"], "env": {"GEMINI_API_KEY": "..."}}
+```
+
+`home` is refused because ACP has no standard home setting; put the agent's own configuration variable in `env`. `models` lists the model ids the control plane may select. Without it the probe publishes one model, `default`, which keeps the agent's current model. Other ids must appear in the agent's own `session/new` model list and are applied with `session/set_model`; model options are refused.
+
+| ACP | HCP |
+| --- | --- |
+| `initialize` (probe and session start) | Probe `ready` and version (`agentInfo`). `loadSession` sets `session_continuation`; `mcpCapabilities.http` sets the profile's `mcp_attachments`. Protocol versions other than 1 report `unavailable`. |
+| `session/new` at session start | Native conversation ready before the first turn (`empty_conversation`). |
+| `session/load` for `continue_session` | Requires the agent's `loadSession`, otherwise `continuation_unsupported`. Replayed frames belong to no turn and are not re-emitted. |
+| `session/prompt` per turn | Text prompt; app context and files are folded into the text by the runner. `end_turn` completes; `max_tokens`, `max_turn_requests`, `refusal` and an agent-side `cancelled` fail as `acp_stop_<reason>`. |
+| `session/cancel` | HCP cancel and watchdog expiry. The agent must answer the prompt with `cancelled`; otherwise it is retired after the cancel deadline and later turns fail with `native_runtime_unresponsive`. |
+| `session/request_permission` | HCP approval. `accept` selects the agent's `allow_once` option and `decline` its `reject_once` option. `allow_always`/`reject_always` are never offered, because an agent may persist them beyond the session. Requests open when a turn is cancelled get ACP's `cancelled` outcome; an expired request is declined. |
+| `agent_message_chunk` / `agent_thought_chunk` | `content.delta` / `reasoning.delta` (text blocks only). |
+| `tool_call` / `tool_call_update` | `item.started` / `item.updated` / `item.completed` with `item_type: "tool_call"`. A running tool holds the turn watchdog open. |
+| `plan` | `turn.plan.updated` with a `snapshot` native plan observation. |
+| `usage_update` (unstable) | `context.updated`: `used` → `used_tokens`, `size` → `capacity_tokens` (left out when 0), `measurement_scope: "retained_conversation"`. A USD `cost` → `usage.updated` `{scope: "conversation", source: "acp.session.usage_update.cost", cost_usd}`. |
+| `session/prompt` result `usage` (unstable) | `usage.updated` and `final_output.usage`: `{scope: "turn", status: "partial", source: "acp.prompt_response.usage", input_tokens, output_tokens, total_tokens}`. |
+
+The agent enforces its own sandbox and decides which actions ask for permission. HCP therefore promises neither containment nor automatic approval: the only accepted settings are `sandbox_mode: danger_full_access` and `approval_policy: ask`, with every permission request the agent sends shown to the user. The runner advertises no ACP `fs` or `terminal` client capability, so the agent always uses its own file and shell tools. Instructions, configuration-inheritance requests, Plan mode, images, compaction, steering and native history read, rollback or fork are refused. MCP attachments are passed as `http` servers through the runner's loopback proxy, so HCP proof headers never reach the agent.
+
+Usage and context come only from what the agent reports; an agent that sends neither produces no `usage.updated` or `context.updated` and no zero counters, which is why the probe still advertises `context_usage: false`. ACP marks both shapes unstable. The prompt result's usage is labeled per turn by ACP, but its counter descriptions speak of session totals, so HCP reports it as `partial` and it must not be billed as complete. Cache and thought counters are not reported, because ACP does not say whether they are inside `inputTokens`/`outputTokens`, which HCP's subset counters would assert. The `usage_update` cost is the agent's cumulative session cost: `complete` for a session this process created, `partial` after `session/load` (the agent may not restore earlier spend); consumers must not add conversation snapshots across turns. Costs in other currencies are not reported. Frames outside a turn, such as a `session/load` replay, are dropped.
+
+One HCP session owns one agent process (started in its own process group) and one ACP session. Stopping the session stops the process group. Request deadlines (initialize 30 s, session setup 120 s, cancel acknowledgement 30 s) belong to the ACP connection; prompt liveness belongs to the shared turn watchdog. Typed failures include `acp_agent_exited`, `acp_auth_required` (sign in with the agent's own command), `acp_protocol_error`, `acp_mcp_http_unsupported`, `acp_model_unsupported` and `native_runtime_unresponsive`.
+
+Verification: a scripted ACP agent drives full turns through the session manager (text, plan, tool approval and rejection, cancel mid-turn and during a permission request, crash, watchdog, ignored cancel, refusal, malformed output, model selection, session/load, process-group stop). Live check on 2026-11-29: OpenCode 2.4.2 `opencode acp` answered `initialize` (protocol 1, `loadSession` and HTTP MCP advertised) and `session/new`, and its process stopped cleanly. No prompt was sent, so real-agent text, tool, permission and cancel behavior is not certified.
 
 ## MCP and configuration
 

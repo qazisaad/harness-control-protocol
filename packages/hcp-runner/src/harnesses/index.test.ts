@@ -250,6 +250,9 @@ describe("HarnessSessionManager", () => {
   it("starts sessions and accepts turns with HCP events", async () => {
     const workspace = await createWorkspace();
     const manager = new HarnessSessionManager(createConfig(workspace.root));
+    // Keep-awake follows this count: it must rise for the turn and fall back to zero when it ends.
+    const activeTurnCounts: number[] = [];
+    const unsubscribe = manager.subscribeActiveTurns(count => activeTurnCounts.push(count));
 
     try {
       const sessionEvents = await manager.startSession({
@@ -280,7 +283,9 @@ describe("HarnessSessionManager", () => {
       );
       assert.equal(sessionEvents[0]?.sequence, 1);
       assert.equal(turnEvents[0]?.sequence, 4);
+      assert.deepEqual(activeTurnCounts, [0, 1, 0]);
     } finally {
+      unsubscribe();
       await workspace.cleanup();
     }
   });

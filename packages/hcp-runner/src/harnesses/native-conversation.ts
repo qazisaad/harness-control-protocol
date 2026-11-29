@@ -52,6 +52,12 @@ export async function readThread(rpc: Pick<CodexRpc, "request">, threadId: strin
   return {...metadata, turns: turns.reverse()};
 }
 
+/** Codex's native message shape for model-visible context added outside a turn. */
+export function codexMessageItems(messages: readonly {role: string; content: string}[]) {
+  return messages.map(message => ({type: "message", role: message.role,
+    content: [{type: message.role === "user" ? "input_text" : "output_text", text: message.content}]}));
+}
+
 /** The caller owns the deadline and exclusive transport; this never starts, resumes or mutates a thread. */
 export async function readCodexOwnedHistory(rpc: CodexRpc, nativeReference: string, signal: AbortSignal,
   page: {cursor?: string; limit?: number}, publish?: ContentPublisher, owned = true) {
@@ -99,8 +105,7 @@ export async function nativeConversationOperation(commandId: string, request: Hc
       if (!beginMutation) throw new HarnessAdapterError("native_mutation_fence_missing", "Context injection requires the runner's durable dispatch fence.");
       beginMutation();
       try {
-        z.object({}).strict().parse(await boundedRpc.request("thread/inject_items", {threadId: thread.id, items: operation.messages.map(message => ({type: "message",
-          role: message.role, content: [{type: message.role === "user" ? "input_text" : "output_text", text: message.content}]}))}));
+        z.object({}).strict().parse(await boundedRpc.request("thread/inject_items", {threadId: thread.id, items: codexMessageItems(operation.messages)}));
       } catch (failure) {
         if (failure instanceof CodexRpcRequestError && failure.nativeCode === -32601)
           return {command_id: commandId, session_id: request.session_id, operation: "inject", filesystem_undo: false,

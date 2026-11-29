@@ -1,0 +1,66 @@
+import { ProviderInstallError, npmPackageInstaller, type ProviderPackageInstaller } from "../provider-setup/index.js";
+import { RunnerServiceError, installService, serviceStatus, uninstallService, updateRunner, type RunnerServiceContext } from "./index.js";
+import { ServiceCommandError, ServiceUnsupportedPlatformError, execServiceCommand, serviceManager, type ServiceCommandRunner } from "./manager.js";
+import { RunnerRuntimeError } from "./runtime.js";
+
+export const SERVICE_USAGE = [
+  "Usage: hcp-runner service install <control-plane-url>",
+  "       hcp-runner service uninstall <control-plane-url>",
+  "       hcp-runner service status <control-plane-url>",
+  "       hcp-runner update [--version x.y.z]",
+].join("\n");
+
+type ServiceCommand =
+  | { kind: "install" | "uninstall" | "status"; controlPlaneUrl: string }
+  | { kind: "update"; version?: string };
+
+export function parseServiceCommand(command: "service" | "update", args: string[]): ServiceCommand {
+  if (command === "update") {
+    if (args.length === 0) return { kind: "update" };
+    if (args.length === 2 && args[0] === "--version" && args[1] && !args[1].startsWith("--")) return { kind: "update", version: args[1] };
+    throw new Error("Unknown update arguments.");
+  }
+  const [subcommand, url, ...rest] = args;
+  if ((subcommand === "install" || subcommand === "uninstall" || subcommand === "status") && url && !url.startsWith("--") && rest.length === 0) {
+    return { kind: subcommand, controlPlaneUrl: url };
+  }
+  throw new Error("Unknown service command.");
+}
+
+export type ServiceCliDependencies = {
+  platform?: NodeJS.Platform;
+  exec?: ServiceCommandRunner;
+  installer?: ProviderPackageInstaller;
+};
+
+/** `hcp-runner service …` and `hcp-runner update`. Expected failures print their message and exit 1. */
+export async function runServiceCommand(command: "service" | "update", args: string[], home: string, runnerVersion: string, dependencies: ServiceCliDependencies = {}): Promise<number> {
+  let parsed: ServiceCommand;
+  try { parsed = parseServiceCommand(command, args); }
+  catch (error: unknown) {
+    if (!(error instanceof Error)) throw error;
+    console.error(error.message);
+    console.error(SERVICE_USAGE);
+    return 1;
+  }
+  const exec = dependencies.exec ?? execServiceCommand;
+  try {
+    const context: RunnerServiceContext = {
+      home, exec, runnerVersion,
+      manager: serviceManager({ platform: dependencies.platform ?? process.platform, home, exec, uid: process.getuid?.() ?? 0, env: process.env }),
+      installer: dependencies.installer ?? npmPackageInstaller,
+      nodePath: process.execPath,
+      path: process.env.PATH ?? "/usr/bin:/bin",
+      log: message => console.log(message),
+    };
+    if (parsed.kind === "install") await installService(context, parsed.controlPlaneUrl);
+    else if (parsed.kind === "uninstall") await uninstallService(context, parsed.controlPlaneUrl);
+    else if (parsed.kind === "status") await serviceStatus(context, parsed.controlPlaneUrl);
+    else if (parsed.kind === "update") await updateRunner(context, parsed.version);
+    return 0;
+  } catch (error: unknown) {
+    if (!(error instanceof RunnerServiceError || error instanceof ServiceUnsupportedPlatformError || error instanceof ServiceCommandError || error instanceof RunnerRuntimeError || error instanceof ProviderInstallError)) throw error;
+    console.error(error.message);
+    return 1;
+  }
+}

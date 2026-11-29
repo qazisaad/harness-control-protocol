@@ -33,6 +33,7 @@ export {
 export { MockHarnessAdapter } from "./adapters/providers/mock.js";
 export { CodexHarnessAdapter, type CodexHarnessAdapterOptions } from "./adapters/providers/codex.js";
 export { ClaudeHarnessAdapter, type ClaudeHarnessAdapterOptions } from "./adapters/providers/claude.js";
+export { AcpHarnessAdapter, type AcpHarnessAdapterOptions, acpExecutionCapabilities } from "./adapters/providers/acp.js";
 export {
   OpenCodeHarnessAdapter,
   type OpenCodeHarnessAdapterOptions,
