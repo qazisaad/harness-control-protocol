@@ -48,7 +48,7 @@ export async function main(argv: string[] = process.argv.slice(2), home: string 
   const command: string | undefined = argv[0];
 
   if (command === "connect") {
-    try { return await connectMachine(parseConnectOptions(argv.slice(1), home), runMachine); }
+    try { return await connectMachine(parseConnectOptions(argv.slice(1), home), (path, directory) => runMachine(path, directory, home)); }
     catch (error) { console.error(error instanceof Error ? error.message : String(error)); return 1; }
   }
 
@@ -142,7 +142,7 @@ export async function main(argv: string[] = process.argv.slice(2), home: string 
         console.error(ALREADY_RUNNING + " The requested config was not started.");
         return 1;
       }
-      try { return await runMachine(configPath, directory); }
+      try { return await runMachine(configPath, directory, home); }
       finally { ownership.release(); }
     } catch (error) { console.error(error instanceof Error ? error.message : String(error)); return 1; }
   }
@@ -216,8 +216,11 @@ async function runControlPlaneCheck(args: string[]): Promise<number> {
   return failed === 0 ? 0 : 1;
 }
 
-/** `connectionDir` is the directory whose ownership the caller holds; the ready marker goes there. */
-async function runMachine(configPath: string, connectionDir: string): Promise<number> {
+/**
+ * `connectionDir` is the directory whose ownership the caller holds; the ready marker goes there.
+ * `home` is the runner home every other path already derives from, so the audit log follows it too.
+ */
+async function runMachine(configPath: string, connectionDir: string, home: string): Promise<number> {
   let connection: RunnerConnection | undefined;
   let stateOwnership: StateOwnership | undefined;
   let stopping = false;
@@ -243,7 +246,7 @@ async function runMachine(configPath: string, connectionDir: string): Promise<nu
     const credential: RunnerCredential | undefined = await loadRunnerCredential(config);
     const stateStore = new JsonRunnerStateStore(stateOwnership.path);
     const harnessSessions = new HarnessSessionManager(config, {
-      auditLogger: new JsonlAuditLogger(defaultAuditLogPath()),
+      auditLogger: new JsonlAuditLogger(defaultAuditLogPath(home)),
       stateStore,
       ...(credential ? { mcpProofSigner: createDevelopmentHmacProofSigner(credential.mcp_proof_secret) } : {}),
     });
