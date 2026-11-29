@@ -150,6 +150,10 @@ test("CLI crash recovery preserves identity, excludes run/connect competitors, a
     await until(() => received.some(message => message.type === "harness.event" && message.payload.event_type === "session.exited"));
     recovered.process.kill("SIGTERM");
     assert.equal((await recovered.exited)[0], 0, recovered.output());
+    // The audit log follows the runner home like every other runner path, so this test
+    // never writes into the developer's real ~/.hcp-runner/logs.
+    const auditLog = await readFile(join(home, ".hcp-runner", "logs", `audit-${new Date().toISOString().slice(0, 10)}.jsonl`), "utf8");
+    assert.match(auditLog, /"session_id":"recovered-session"/);
     await assert.rejects(readFile(join(directory, "runner.json.lock")), { code: "ENOENT" });
     const directRestart = cli(["run", "--config", configPath]);
     await until(() => peers.length === 3);

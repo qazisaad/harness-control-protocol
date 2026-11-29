@@ -35,7 +35,8 @@ export class JsonlAuditLogger implements AuditLogger {
   }
 }
 
-export function defaultAuditLogPath(): string {
+/** The audit log lives under the same runner home as its connections and identity. */
+export function defaultAuditLogPath(home: string = homedir()): string {
   const stamp: string = new Date().toISOString().slice(0, 10);
-  return join(homedir(), ".hcp-runner", "logs", `audit-${stamp}.jsonl`);
+  return join(home, ".hcp-runner", "logs", `audit-${stamp}.jsonl`);
 }
