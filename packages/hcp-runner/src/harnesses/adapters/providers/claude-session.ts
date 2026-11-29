@@ -2,7 +2,7 @@ import {nativeTurnImages} from "./native-images.js";
 import {portableItemObservation} from "../../portable-history.js";
 import {nativePlanObservation, nativePlanProposalInput} from "./native-plan.js";
 import {claudeToolSelectionOptions, confirmClaudeToolSelection} from "./claude-tool-selection.js";
-import {claudeRootUsage} from "./claude-root-usage.js";
+import {claudeQueryLedgerUsage, claudeRootUsage} from "./claude-root-usage.js";
 import {ClaudeTextParts, claudeCompletedTextParts} from "./claude-text-parts.js";
 import {randomUUID, createHash} from "node:crypto";
 import {ClaudeGoalObservations} from "./claude-goal-observations.js";
@@ -29,8 +29,10 @@ import {retainedContent, retainedFinalText, textChunks} from "./content-projecti
 import {claudeRateLimitObservation} from "./claude-rate-limits.js";
 import {detachClaudeMcp, initializeClaudeMcp} from "./claude-mcp-controls.js";
 import {claudeSandboxOptions, confirmClaudeSandbox} from "./claude-sandbox.js";
+import type {NativeTurnMonitor} from "./native-turn-monitor.js";
+import {NativeHistoryUnusableError, claudeSessionMissing} from "./native-history.js";
 
-type Root = {input: HarnessAdapterTurnInput; emit: (event: HarnessAdapterEvent) => void; ids: Set<string>; admissions: Map<string, string>;
+type Root = {input: HarnessAdapterTurnInput; emit: (event: HarnessAdapterEvent) => void; monitor: NativeTurnMonitor; ids: Set<string>; admissions: Map<string, string>;
   interactions: NativeInteractions; lifetime: AbortController; context: HarnessContextUsage; nativeModel?: string; streamed: boolean; compacted: boolean;
   textParts?: ClaudeTextParts; commandStarted?: boolean; pendingCompactContext?: HarnessContextUsage;
   completion: Promise<HarnessTurnFinalOutput>; resolve: (result: HarnessTurnFinalOutput) => void; reject: (error: unknown) => void};
@@ -54,6 +56,8 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
   readonly #sessionInputs: NativeInteractions;
   #background = new Set<string>();
   #unconfirmedWork = false;
+  /** Native result frames seen by this process; see claudeQueryLedgerUsage. */
+  #ledgerResults = 0;
   #active: Root | undefined;
   #boundRoot: Root | undefined;
   #replyRoot: Root | undefined;
@@ -293,17 +297,17 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
     if (admission) root.admissions.set(uuid, admission);
     return {type: "user", uuid, session_id: this.nativeId, parent_tool_use_id: null, message: {role: "user", content: text}};
   }
-  async run(input: HarnessAdapterTurnInput, signal: AbortSignal, emit: (event: HarnessAdapterEvent) => void): Promise<HarnessTurnFinalOutput> {
+  async run(input: HarnessAdapterTurnInput, signal: AbortSignal, emit: (event: HarnessAdapterEvent) => void, monitor: NativeTurnMonitor): Promise<HarnessTurnFinalOutput> {
     if (!isDeepStrictEqual(input.provider, this.start.provider) || !isDeepStrictEqual(input.startPayload, this.start.payload))
       throw error("native_continuation_binding", "The persistent Claude owner requires its original provider and execution configuration.");
     if (this.#lost || this.#stopping) throw error("native_owner_unavailable", "The persistent Claude owner cannot execute another turn.");
     if (this.#policyControl) throw error("native_policy_busy", "A native policy transaction owns the execution slot.");
     if (this.#active || this.#runPreparing) throw error("native_turn_busy", "A native root turn is already running or being prepared.");
     this.#runPreparing = true;
-    try {return await this.#runOwned(input, signal, emit);}
+    try {return await this.#runOwned(input, signal, emit, monitor);}
     finally {this.#runPreparing = false;}
   }
-  async #runOwned(input: HarnessAdapterTurnInput, signal: AbortSignal, emit: (event: HarnessAdapterEvent) => void): Promise<HarnessTurnFinalOutput> {
+  async #runOwned(input: HarnessAdapterTurnInput, signal: AbortSignal, emit: (event: HarnessAdapterEvent) => void, monitor: NativeTurnMonitor): Promise<HarnessTurnFinalOutput> {
     if (input.payload.action === "compact" && (this.#pending().length || this.#background.size || this.#unconfirmedWork || this.#sessionInputs.outstanding))
       throw error("native_work_compaction_busy", "Manual compaction cannot establish exclusive command ownership while native work or session input is outstanding.");
     if (this.#roots.size >= 128) for (const root of this.#roots) {
@@ -340,9 +344,10 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
     let resolve!: Root["resolve"], reject!: Root["reject"];
     const completion = new Promise<HarnessTurnFinalOutput>((yes, no) => {resolve = yes; reject = no;});
     void completion.catch(() => undefined); // Factory failure can reject before run reaches its await.
-    const root: Root = {input, emit, ids: new Set(), admissions: new Map(), lifetime: new AbortController(), context: unavailableContext(selection, "new_native_request"),
+    const root: Root = {input, emit, monitor, ids: new Set(), admissions: new Map(), lifetime: new AbortController(), context: unavailableContext(selection, "new_native_request"),
       streamed: false, compacted: false, completion, resolve, reject,
-      interactions: new NativeInteractions(input.startPayload, input.payload, {threadId: this.nativeId, turnId: () => input.payload.turn_id}, event => this.#session(event))};
+      interactions: new NativeInteractions(input.startPayload, input.payload, {threadId: this.nativeId, turnId: () => input.payload.turn_id},
+        event => {monitor.observe(event); this.#session(event);})};
     this.#active = root; this.#boundRoot = undefined; this.#replyRoot = undefined; this.#roots.add(root);
     const abort = () => {void this.#interrupt(root);};
     signal.addEventListener("abort", abort, {once: true});
@@ -350,6 +355,8 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
       signal.throwIfAborted();
       emit({event_type: "context.updated", turn_id: input.payload.turn_id, data: {...root.context}});
       const message = this.#message(root, input.payload.action === "compact" ? "/compact" : input.payload.input);
+      // The CLI records the prompt when it starts the command; a Stop before that drops it.
+      if (input.payload.action !== "compact") monitor.trackPrompt();
       const images = nativeTurnImages(input);
       if (images.length) message.message.content = [{type: "text", text: input.payload.input}, ...images.map(image => ({type: "image" as const,
         source: {type: "base64" as const, media_type: image.mime_type, data: image.data_base64}}))];
@@ -478,18 +485,26 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
     } catch (failure) {this.#lose("runtime_error", failure);}
   }
   async #handle(message: SDKMessage): Promise<void> {
+    // A resume of a session Claude Code no longer stores fails before initialization, possibly under another session id.
+    if (this.start.nativeConversation && !this.start.nativeConversation.fresh && claudeSessionMissing(message))
+      throw new NativeHistoryUnusableError("session_missing", this.nativeId);
     if ("session_id" in message && message.session_id !== this.nativeId) throw error("native_continuation_binding", "Claude emitted another native session identity.");
     if (message.type === "system" && message.subtype === "status" && this.#policyProof) {
       if (!z.object({session_id: z.literal(this.nativeId), permissionMode: z.literal(this.#policyProof.mode)}).safeParse(message).success)
         throw error("policy_mismatch", "Claude reported another effective permission mode during idle replacement.");
       this.#policyProof.observed_at = new Date().toISOString(); this.#policyProof.resolve(); return;
     }
+    // Background task frames belong to earlier work; they do not prove the active root's request is answered.
+    if (this.#active && !(message.type === "system" && (message.subtype.startsWith("task_") || message.subtype === "background_tasks_changed")))
+      this.#active.monitor.activity();
     const lifecycle = z.object({type: z.literal("command_lifecycle"), command_uuid: z.string(), state: z.enum(["queued", "started"])}).safeParse(message);
     if (lifecycle.success) {
       // CLI admission frames precede system/init. They prove neither policy nor execution results.
       if (!this.#active?.ids.has(lifecycle.data.command_uuid)) throw error("native_continuation_binding", "Claude admitted an unowned native command.");
       if (lifecycle.data.state === "started") {
         this.#active.commandStarted = true;
+        // Prompts and steers start in queue order, so any started root command proves the prompt was recorded.
+        this.#active.monitor.promptRecorded();
         const admission = this.#active.admissions.get(lifecycle.data.command_uuid);
         if (admission) this.#active.input.confirmNativeExecution?.(admission, lifecycle.data.command_uuid);
       }
@@ -520,7 +535,7 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
       else this.#session({event_type: "runtime.warning", data: {code: "native_rate_limit_invalid", message: "Native quota observation was malformed or contradictory."}});
       return;
     }
-    if (message.type === "system" && message.subtype === "api_retry") {this.#retry(message); return;}
+    if (message.type === "system" && message.subtype === "api_retry") {this.#active?.monitor.retrying(); this.#retry(message); return;}
     if (message.type === "system" && message.subtype === "background_tasks_changed") {
       // The SDK explicitly permits this level signal to precede its origin-bearing bookends.
       // It fences destructive controls; neither absence nor membership proves a terminal outcome or origin.
@@ -531,6 +546,7 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
     const echoed = z.object({user_message_uuid: z.string().optional(), user_message_uuids: z.array(z.string()).max(64).optional()}).parse(message);
     const ids = [...(echoed.user_message_uuids ?? []), ...(echoed.user_message_uuid ? [echoed.user_message_uuid] : [])];
     if (this.#active) for (const id of ids) {
+      if (this.#active.ids.has(id)) this.#active.monitor.promptRecorded();
       const admission = this.#active.admissions.get(id);
       if (admission) this.#active.input.confirmNativeExecution?.(admission, id);
     }
@@ -570,6 +586,7 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
         root.emit({event_type: "item.completed", turn_id: root.input.payload.turn_id, data});
       if (root) for (const block of message.message.content) if (block.type === "tool_use") {
         if (this.#launches.size >= 10_000 && !this.#launches.has(block.id)) throw error("native_item_limit", "Claude exceeded the bounded tool ownership registry.");
+        if (!parent) root.monitor.hold(`item:${block.id}`);
         const parentTask = parent ? [...this.#tasks.values()].find(task => task.launch === parent)?.work.work_id : undefined;
         this.#launches.set(block.id, {root, ...(parentTask ? {parent: parentTask} : {})});
         if (!parent && root === this.#active && block.name === "ExitPlanMode") {
@@ -609,6 +626,8 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
         }
       }
     }
+    if (!parent && root && message.type === "user" && Array.isArray(message.message.content)) for (const block of message.message.content)
+      if (block.type === "tool_result") root.monitor.release(`item:${block.tool_use_id}`);
     if (!parent && root === this.#active && root && message.type === "user" && Array.isArray(message.message.content)) for (const block of message.message.content)
       if (block.type === "tool_result") root.emit({event_type: "item.completed", turn_id: root.input.payload.turn_id, data: {item_id: block.tool_use_id, item_type: "tool_call", status: block.is_error ? "failed" : "completed", portable: portableItemObservation({id: block.tool_use_id, type: "tool_result", content: block.content ?? [], status: block.is_error ? "failed" : "completed"}, "claude",
         {native_reference: this.nativeId, native_item_reference: block.tool_use_id, native_call_reference: block.tool_use_id}, root.input.publishContent), content: retainedContent(block.content ?? [], root.input.publishContent)}});
@@ -624,6 +643,10 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
       }
     }
     if (message.type === "result") {
+      // modelUsage is this process's cumulative ledger, so every native result, owned or not, advances it.
+      const ledger = this.start.nativeConversation && !this.start.nativeConversation.fresh ? "resumed" as const
+        : this.#ledgerResults === 0 ? "fresh_first_result" as const : "fresh_later_result" as const;
+      this.#ledgerResults += 1;
       // An unstamped result may be an autonomous background wake. It cannot complete an app's root.
       if (!ids.length) {
         if (this.#active && (this.#boundRoot === this.#active || this.#replyRoot === this.#active || this.#active.pendingCompactContext))
@@ -659,13 +682,7 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
       root.context = claudeContextCapacity(root.context, root.nativeModel, result.modelUsage);
       root.emit({event_type: "context.updated", turn_id: root.input.payload.turn_id, data: {...root.context}});
       if (!root.streamed) for (const delta of textChunks(result.result)) root.emit({event_type: "content.delta", turn_id: root.input.payload.turn_id, data: {delta}});
-      const usages = Object.values(result.modelUsage ?? {});
-      const inputTokens = usages.reduce((sum, usage) => sum + usage.inputTokens + usage.cacheReadInputTokens + usage.cacheCreationInputTokens, 0);
-      const outputTokens = usages.reduce((sum, usage) => sum + usage.outputTokens, 0);
-      root.resolve({...retainedFinalText(result.result, root.input.publishContent), context: root.context, usage: {scope: "conversation", status: result.modelUsage ? "complete" : "partial", source: "claude.sdk.query.modelUsage",
-        ...(result.modelUsage ? {input_tokens: inputTokens, output_tokens: outputTokens, total_tokens: inputTokens + outputTokens,
-          cached_input_tokens: usages.reduce((sum, usage) => sum + usage.cacheReadInputTokens, 0),
-          cache_creation_input_tokens: usages.reduce((sum, usage) => sum + usage.cacheCreationInputTokens, 0)} : {}), ...(result.total_cost_usd !== undefined ? {cost_usd: result.total_cost_usd} : {})}});
+      root.resolve({...retainedFinalText(result.result, root.input.publishContent), context: root.context, usage: claudeQueryLedgerUsage(result, ledger)});
       this.#active = undefined; this.#boundRoot = undefined; this.#replyRoot = undefined;
     }
   }

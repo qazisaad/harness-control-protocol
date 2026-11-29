@@ -7,6 +7,9 @@ import {hash, publicHistory, type HistoryTurn} from "../../conversation-history.
 import {claudeSessionHelper} from "./claude-session-helper.js";
 import type {HcpConversationResultPayload} from "@harness-control/protocol";
 import type {ContentPublisher} from "./content-projection.js";
+import type {HarnessAdapterTurnInput} from "../types.js";
+import {EMPTY_HISTORY_SEED, historySeed, type NativeHistoryUnusableError, type OpenedNativeConversation} from "./native-history.js";
+import {promptWithContext} from "./shared.js";
 
 export type ClaudeSessionHelper = typeof claudeSessionHelper;
 // The SDK rewrites transcript UUIDs when forking; verify retained meaning independently of those IDs.
@@ -47,6 +50,27 @@ function claudeHistoryTurns(messages: z.infer<typeof messageSchema>[], boundarie
     boundaries.set(turns.at(-1)!.id, message.uuid);
   }
   return turns;
+}
+
+/**
+ * Opens the replacement for a Claude conversation whose session Claude Code no longer
+ * stores. Claude has no native history injection, so whatever transcript Claude still
+ * holds for the old session travels as recovered context with the retried prompt; when
+ * nothing is stored, the replacement starts empty and says so.
+ */
+export async function openReplacementClaudeConversation(input: HarnessAdapterTurnInput, failure: NativeHistoryUnusableError,
+  signal: AbortSignal, helper: ClaudeSessionHelper = claudeSessionHelper): Promise<OpenedNativeConversation> {
+  const retained = z.union([z.object({missing: z.literal(true)}).strict(),
+    z.object({info: z.object({sessionId: z.string(), cwd: z.string()}), messages: z.array(messageSchema), revision: z.string()})]).parse(
+    await helper(input.provider, input.startPayload.cwd, {kind: "read", sessionId: failure.nativeReference, allowMissing: true}, signal));
+  const fresh = {native_reference: randomUUID(), native_fresh: true as const};
+  if ("missing" in retained) return {...fresh, seed: EMPTY_HISTORY_SEED};
+  if (retained.info.sessionId !== failure.nativeReference || await realpath(retained.info.cwd) !== await realpath(input.startPayload.cwd)
+    || retained.messages.some(message => message.session_id !== failure.nativeReference))
+    throw new HarnessAdapterError("native_history_binding", "Claude history belongs to another conversation or workspace.");
+  const {messages, seed} = historySeed(claudeHistoryTurns(retained.messages), "claude");
+  return {...fresh, seed, ...(messages.length ? {prompt: promptWithContext("recovered by HCP from the previous native conversation",
+    JSON.stringify(messages), input.payload.input)} : {})};
 }
 
 export async function readClaudeOwnedHistory(provider: import("../../../config/index.js").ProviderInstanceConfig, cwd: string,

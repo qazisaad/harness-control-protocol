@@ -84,7 +84,14 @@ async function installationIdentity(path: string, existingRunnerId?: string): Pr
   return schema.parse(JSON.parse(await readFile(path, "utf8"))).runner_id;
 }
 
-export async function connectMachine(options: ConnectOptions, run: (path: string) => Promise<number>): Promise<number> {
+/** The configuration `connect` saved for a connection directory, if any. */
+export async function savedConfigPath(directory: string): Promise<string | undefined> {
+  const locationPath = join(directory, "config-path.json");
+  const defaultPath = join(directory, "runner.json");
+  return existsSync(locationPath) ? z.string().min(1).parse(JSON.parse(await readFile(locationPath, "utf8"))) : existsSync(defaultPath) ? defaultPath : undefined;
+}
+
+export async function connectMachine(options: ConnectOptions, run: (path: string, connectionDirectory: string) => Promise<number>): Promise<number> {
   const ownership = ConnectionOwnership.acquire(options.connectionDirectory);
   if (ownership === "already_running") {
     if (options.pair || options.providers || options.configPath !== join(options.connectionDirectory, "runner.json")) {
@@ -100,7 +107,7 @@ export async function connectMachine(options: ConnectOptions, run: (path: string
   try {
     const locationPath = join(options.connectionDirectory, "config-path.json");
     const defaultPath = join(options.connectionDirectory, "runner.json");
-    const savedPath = existsSync(locationPath) ? z.string().min(1).parse(JSON.parse(await readFile(locationPath, "utf8"))) : existsSync(defaultPath) ? defaultPath : undefined;
+    const savedPath = await savedConfigPath(options.connectionDirectory);
     if (savedPath && options.configPath !== defaultPath && options.configPath !== savedPath) {
       throw new Error(`This machine already has a configuration for this server: ${savedPath}. Run the standard connect command to reuse it.`);
     }
@@ -166,8 +173,8 @@ export async function connectMachine(options: ConnectOptions, run: (path: string
     }
     process.removeListener("SIGINT", cancelSetup);
     process.removeListener("SIGTERM", cancelSetup);
-    console.log(`Configuration: ${configPath}\nKeep this terminal open. Press Ctrl+C to disconnect; run the same command to reconnect.`);
-    return await run(configPath);
+    console.log(`Configuration: ${configPath}\nConnected in this terminal. Press Ctrl+C to disconnect; run the same command to reconnect.\nTo keep HCP running without this terminal, press Ctrl+C, then run: ${shellCommandLine({}, ["hcp-runner", "service", "install", options.controlPlaneUrl])}`);
+    return await run(configPath, options.connectionDirectory);
   } finally {
     process.removeListener("SIGINT", cancelSetup);
     process.removeListener("SIGTERM", cancelSetup);

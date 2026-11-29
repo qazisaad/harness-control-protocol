@@ -179,7 +179,7 @@ for (const mode of [
       { id: "reasoningEffort", value: "high" },
     ];
     const adapter = new CodexHarnessAdapter({
-      turnTimeoutMs: mode === "sleep" ? 1500 : 5000,
+      turnLimits: mode === "sleep" ? {silenceMs: 1500, retryBudgetMs: 5000} : {silenceMs: 5000, retryBudgetMs: 5000},
     });
     const events: HarnessAdapterEvent[] = [];
     const toolCalls: unknown[] = [];
@@ -421,6 +421,27 @@ it("Claude root context uses latest request counters and excludes subagent and a
   const output = events.at(-1)!.data.final_output as {context: unknown; usage: {total_tokens: number}};
   assert.deepEqual(output.context, context);
   assert.equal(output.usage.total_tokens, 1100);
+  verifyTranscript(events);
+});
+it("a resumed isolated Claude turn bills only its own result usage, never the restored ledger as one turn", async () => {
+  // Recent Claude Code restores a resumed session's model totals, so this turn's ledger also holds
+  // an earlier turn's 1700/50 and a helper model; result.usage is this turn's own root usage.
+  let resumed: string | undefined;
+  const adapter = new ClaudeHarnessAdapter({queryFactory: fakeQuery([{...success,
+    usage: {input_tokens: 110, output_tokens: 2, cache_read_input_tokens: 0, cache_creation_input_tokens: 0},
+    modelUsage: {main: {inputTokens: 1810, outputTokens: 52, cacheReadInputTokens: 0, cacheCreationInputTokens: 0},
+      helper: {inputTokens: 900, outputTokens: 30, cacheReadInputTokens: 0, cacheCreationInputTokens: 0}},
+    total_cost_usd: 1.25}], options => {resumed = options.resume;})});
+  const payload = start("claude", tmpdir());
+  const input = {...turn(payload, provider("claude")), session: {adapter_session_id: payload.session_id, native_thread_id: "native-thread"}};
+  const events: HarnessAdapterEvent[] = [];
+  events.push(...await adapter.sendTurn({...input, emitEvent: event => events.push(event)}));
+  assert.equal(resumed, "native-thread");
+  const root = events.filter(event => event.event_type === "usage.updated").map(event => event.data);
+  assert.deepEqual(root.map(value => [value.scope, value.status, value.input_tokens, value.output_tokens]), [["turn", "complete", 110, 2]]);
+  const output = events.at(-1)!.data.final_output as {usage: Record<string, unknown>};
+  assert.deepEqual(output.usage, {scope: "conversation", status: "partial", source: "claude.sdk.result.modelUsage",
+    input_tokens: 2710, output_tokens: 82, total_tokens: 2792, cached_input_tokens: 0, cache_creation_input_tokens: 0, cost_usd: 1.25});
   verifyTranscript(events);
 });
 it("Claude synthetic native command output supplies no model or context measurement", async () => {

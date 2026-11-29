@@ -4,14 +4,11 @@ import {
   type HarnessExecutionCapabilities,
 } from "@harness-control/protocol";
 import { isDeepStrictEqual } from "node:util";
-import { CODEX_RETAINED_PROFILE_VERSIONS, codexExecutionCapabilities } from "./adapters/providers/codex.js";
+import { codexExecutionCapabilities } from "./adapters/providers/codex.js";
 import { nativeExecutionCapabilities } from "./adapters/providers/native-turn.js";
-import {
-  OPENCODE_CONTROLLED_PROFILE_VERSION,
-  OPENCODE_MINIMUM_VERSION,
-  openCodeExecutionCapabilities,
-} from "./adapters/providers/opencode.js";
-import { PROVIDER_RELEASES, type ProviderRelease } from "./provider-releases.js";
+import { openCodeExecutionCapabilities } from "./adapters/providers/opencode.js";
+import { acpExecutionCapabilities } from "./adapters/providers/acp.js";
+import { PROVIDER_RELEASES, describeProviderReleases, type ProviderRelease, type ProviderReleaseRule } from "./provider-releases.js";
 
 /**
  * Renders the provider support matrix in docs/native-providers.md from the same
@@ -31,8 +28,8 @@ type ProviderCapabilitySource = {
   capabilities: HarnessExecutionCapabilities;
   /** What a ready probe publishes outside the profile versions; absent when no version gate exists. */
   otherVersionCapabilities?: HarnessExecutionCapabilities;
-  /** The tested release `hcp-runner providers install` and remote setup install. */
-  release: ProviderRelease;
+  /** The tested release `hcp-runner providers install` and remote setup install; absent when the runner installs nothing. */
+  release?: ProviderRelease;
 };
 
 const executionCapabilitiesSchema = harnessProviderSnapshotSchema.shape.execution_capabilities.unwrap();
@@ -42,15 +39,21 @@ function requireCapabilities(name: string, capabilities: HarnessExecutionCapabil
   return capabilities;
 }
 
+/** The first release a manifest rule of this class names: an exact release or a range's lower bound. */
+function firstRelease(rules: readonly ProviderReleaseRule[], status: ProviderReleaseRule["status"]): string {
+  const rule = rules.find(candidate => candidate.status === status);
+  if (!rule) throw new Error(`The provider manifest declares no ${status} release.`);
+  return "exact" in rule ? rule.exact[0] : rule.from;
+}
+
 function providerSources(): ProviderCapabilitySource[] {
-  const openCodeMinimum = `${OPENCODE_MINIMUM_VERSION.major}.${OPENCODE_MINIMUM_VERSION.minor}.${OPENCODE_MINIMUM_VERSION.patch}`;
-  const codexProfileVersion = CODEX_RETAINED_PROFILE_VERSIONS.at(-1)!;
+  const codex = PROVIDER_RELEASES.codex, opencode = PROVIDER_RELEASES.opencode;
   return [
     {
       name: "Codex",
       readyVersions: "any (authenticated)",
-      profileVersions: CODEX_RETAINED_PROFILE_VERSIONS.map(version => `\`codex-cli ${version}\``).join(", "),
-      capabilities: codexExecutionCapabilities(`codex-cli ${codexProfileVersion}`),
+      profileVersions: describeProviderReleases("codex", "supported", release => `\`codex-cli ${release}\``),
+      capabilities: codexExecutionCapabilities(`codex-cli ${codex.version}`),
       // The probe passes `undefined` when `codex --version` prints nothing, which no gate accepts.
       otherVersionCapabilities: codexExecutionCapabilities(undefined),
       release: PROVIDER_RELEASES.codex,
@@ -64,11 +67,19 @@ function providerSources(): ProviderCapabilitySource[] {
     },
     {
       name: "OpenCode",
-      readyVersions: `\`${openCodeMinimum}\`+ within major version ${OPENCODE_MINIMUM_VERSION.major}`,
-      profileVersions: `\`${OPENCODE_CONTROLLED_PROFILE_VERSION}\``,
-      capabilities: requireCapabilities("OpenCode", openCodeExecutionCapabilities(OPENCODE_CONTROLLED_PROFILE_VERSION)),
-      otherVersionCapabilities: requireCapabilities("OpenCode", openCodeExecutionCapabilities(openCodeMinimum)),
+      readyVersions: describeProviderReleases("opencode", "graceful", release => `\`${release}\``),
+      profileVersions: describeProviderReleases("opencode", "supported", release => `\`${release}\``),
+      capabilities: requireCapabilities("OpenCode", openCodeExecutionCapabilities(opencode.version)),
+      otherVersionCapabilities: requireCapabilities("OpenCode", openCodeExecutionCapabilities(firstRelease(opencode.rules, "graceful"))),
       release: PROVIDER_RELEASES.opencode,
+    },
+    {
+      // One generic driver. Shown for an agent offering both optional ACP features; the agent's
+      // initialize response sets `session_continuation` (loadSession) and `mcp_attachments` (HTTP MCP).
+      name: "ACP agent",
+      readyVersions: "any agent answering ACP protocol v1; `session_continuation` and `mcp_attachments` follow its initialize response",
+      profileVersions: "any",
+      capabilities: acpExecutionCapabilities({loadSession: true, mcpHttp: true}),
     },
   ];
 }
@@ -138,7 +149,7 @@ export function renderProviderMatrix(): string {
   const versions = table(
     ["Provider", "Probe reports ready for", "Execution profiles published for", "Other ready versions publish", "Runner installs"],
     sources.map(source => [source.name, source.readyVersions, source.profileVersions, otherVersionDifference(source),
-      `\`${source.release.npmPackage}@${source.release.version}\``]),
+      source.release ? `\`${source.release.npmPackage}@${source.release.version}\`` : "none; configure the agent's command"]),
   );
 
   const providerFields = Object.keys(executionCapabilitiesSchema.shape).filter(field => field !== "execution_profiles");

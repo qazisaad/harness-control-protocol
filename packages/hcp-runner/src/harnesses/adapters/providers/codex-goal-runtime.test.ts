@@ -5,6 +5,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {CodexRpc} from "./codex-rpc.js";
 import {runRetainedCodexTurn} from "./codex-runtime.js";
+import {NATIVE_TURN_LIMITS, NativeTurnMonitor} from "./native-turn-monitor.js";
 import type {HarnessAdapterTurnInput} from "../types.js";
 import type {HarnessNativeGoalRecord} from "@harness-control/protocol";
 
@@ -59,8 +60,9 @@ createInterface({input:process.stdin}).on('line',line=>{
       });
     },
   };
+  const monitor = new NativeTurnMonitor(NATIVE_TURN_LIMITS, () => assert.fail("The goal turn must not stall."));
   try {
-    const output = await runRetainedCodexTurn(input, new AbortController().signal, () => {}, {rpc, initialized: true,
+    const output = await runRetainedCodexTurn(input, new AbortController().signal, () => {}, monitor, {rpc, initialized: true,
       started: {thread: {id: "root"}, approvalPolicy: "never", approvalsReviewer: "user", sandbox: {type: "dangerFullAccess"}}}).then(value => {completed = true; return value;});
     assert.ok(steeringMode === "none" || steering);
     if (steeringMode === "wrong-ack") await assert.rejects(steering!, /different native execution/);
@@ -71,5 +73,5 @@ createInterface({input:process.stdin}).on('line',line=>{
     assert.deepEqual(goals.map(goal => goal.status), ["paused", "active", "active", "complete"]);
     assert.ok(goals.every(goal => goal.origin_turn_id === "original" && goal.admission_id === "job"));
     assert.equal(goals.at(-1)?.tokens_used, 20);
-  } finally {await rpc.process.stop(); await rm(cwd, {recursive: true, force: true});}
+  } finally {monitor.close(); await rpc.process.stop(); await rm(cwd, {recursive: true, force: true});}
 });

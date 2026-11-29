@@ -13,7 +13,9 @@ function unresolvedNativeAdmissions(state: NativeWorkState | undefined): boolean
       || execution.requires_terminal_proof && !execution.phase_status)
     || state?.goals?.some(goal => goal.phase === "pending" || goal.snapshot?.status === "active"));
 }
-import {nativeWorkCustodySchema, type NativeWorkCustody} from "../state/index.js";
+import {nativeWorkCustodySchema, nativeHistoryReplacementSpent, type NativeWorkCustody} from "../state/index.js";
+import {harnessNativeConversationReplacementSchema} from "@harness-control/protocol";
+import type {NativeHistoryUnusableError, OpenNativeConversation, ReplaceNativeHistory} from "./adapters/providers/native-history.js";
 import {nativeWorkPage} from "./native-work-page.js";
 import {awaitNativeControl} from "./native-control.js";
 import { HarnessMcpReview } from "./mcp-review.js";
@@ -30,7 +32,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {isDeepStrictEqual} from "node:util";
 import {z} from "zod";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import {validateConfigurationInheritance, validateInstructionRoles} from "./adapters/providers/shared.js";
+import {promptWithContext, validateConfigurationInheritance, validateInstructionRoles} from "./adapters/providers/shared.js";
 
 import type {
   HcpHarnessEventPayload,
@@ -181,6 +183,31 @@ class SessionStartCleanedError extends Error {
 const terminalTurnEvents = new Set(["turn.completed", "turn.failed", "turn.cancelled", "turn.aborted"]);
 const memoryInputFiles = new WeakMap<RunnerStateStore, OwnedHarnessInputFileStore>();
 
+/**
+ * Admitted root turns by session id. Observers hear each change in count; host-level owners such as
+ * keep-awake follow it without reaching into turn handling.
+ */
+class RunningTurns extends Map<string, string> {
+  readonly #listeners = new Set<(count: number) => void>();
+  subscribe(listener: (count: number) => void): () => void {
+    this.#listeners.add(listener);
+    listener(this.size);
+    return () => {this.#listeners.delete(listener);};
+  }
+  override set(sessionId: string, turnId: string): this {
+    const before = this.size;
+    super.set(sessionId, turnId);
+    if (this.size !== before) this.#notify();
+    return this;
+  }
+  override delete(sessionId: string): boolean {
+    const deleted = super.delete(sessionId);
+    if (deleted) this.#notify();
+    return deleted;
+  }
+  #notify(): void { for (const listener of this.#listeners) listener(this.size); }
+}
+
 export class HarnessSessionManager {
   #closed = false;
   #closing: Promise<void> | undefined;
@@ -217,7 +244,7 @@ export class HarnessSessionManager {
   #publicationAdmissions = 0;
   readonly #mcpReviews = new Map<string, HarnessMcpReview>();
   readonly #mcpWorkReviews = new Map<string, Map<string, HarnessMcpReview>>();
-  readonly #runningTurns = new Map<string, string>();
+  readonly #runningTurns = new RunningTurns();
   readonly #mcpDispatch = new Map<string, HarnessMcpDispatchQueue>();
   readonly #mcpResumes = new Set<string>();
   #restoredMcpReviews = false;
@@ -617,7 +644,7 @@ export class HarnessSessionManager {
           source: "native", fork: {session_id: operation.target_session_id, continuation_group_key: operation.continuation_group_key,
             native_reference: target.native_reference}}));
         const {fresh: _fresh, rollback: _rollback, fork: _fork, injections: _injections, configuration_transitions: _transitions,
-          feedback_submissions: _feedback, goal_controls: _goalControls, ...fields} = binding.conversation;
+          feedback_submissions: _feedback, goal_controls: _goalControls, history_replacement: _replacement, ...fields} = binding.conversation;
         this.#stateStore.saveNativeConversation(operation.continuation_group_key, {...fields, native_thread_id: target.native_reference,
           last_session_id: operation.target_session_id, updated_at: new Date().toISOString()});
         this.#stateStore.saveNativeWorkState(request.session_id, {...current, forks: current.forks!.map(receipt =>
@@ -760,6 +787,11 @@ export class HarnessSessionManager {
 
   activeSessionCount(): number {
     return this.#sessions.size;
+  }
+
+  /** Calls `listener` now and whenever the number of running root turns changes. */
+  subscribeActiveTurns(listener: (count: number) => void): () => void {
+    return this.#runningTurns.subscribe(listener);
   }
 
   /** Observes newly committed events in sequence order. Replay and durable consumption remain explicit. */
@@ -981,7 +1013,7 @@ export class HarnessSessionManager {
         if (!forkStarted || !target || target.session_id !== request.operation.target_session_id || target.continuation_group_key !== request.operation.continuation_group_key ||
             target.native_reference === conversation.native_thread_id)
           throw new HarnessAdapterError("native_history_binding", "Native fork did not confirm an independent destination.");
-        const {rollback: _rollback, fork: _fork, injections: _injections, configuration_transitions: _transitions,
+        const {rollback: _rollback, fork: _fork, injections: _injections, configuration_transitions: _transitions, history_replacement: _replacement,
           feedback_submissions: _feedback, goal_controls: _goalControls, ...bindingFields} = conversation;
         this.#stateStore.saveNativeConversation(target.continuation_group_key, {...bindingFields, ...(result.native_fresh ? {fresh: true} : {}), native_thread_id: target.native_reference,
           last_session_id: target.session_id, updated_at: new Date().toISOString()});
@@ -1841,7 +1873,7 @@ export class HarnessSessionManager {
         throw new HarnessAdapterError("prompt_context_unsupported", "This execution path does not declare application-supplied prompt context.");
       const context = harnessPromptContextSchema.parse(payload.context);
       const encoded = JSON.stringify(context.messages.map(({role, content}) => ({role, content})));
-      nativeInput = `Conversation context supplied by the application:\n${encoded}\n\nCurrent user request:\n${nativeInput}`;
+      nativeInput = promptWithContext("supplied by the application", encoded, nativeInput);
       contextInput = {source: "app", delivery: "prompt_context", message_count: context.messages.length,
         byte_length: Buffer.byteLength(encoded, "utf8"), context_hash: createHash("sha256").update(encoded).digest("hex")};
     }
@@ -2077,6 +2109,7 @@ export class HarnessSessionManager {
           ...(previous?.feedback_submissions ? {feedback_submissions: previous.feedback_submissions} : {}),
           ...(previous?.goal_controls ? {goal_controls: previous.goal_controls} : {}),
           ...(previous?.policy_controls ? {policy_controls: previous.policy_controls} : {}),
+          ...(previous?.history_replacement ? {history_replacement: previous.history_replacement} : {}),
           configuration_authority_hash: nativeConfigurationAuthorityHash(session.startPayload, this.#requireProvider(session.providerInstanceId, session.driverKind),
             validateConfigurationInheritance(session.startPayload, session.adapter.configurationInheritance, session.adapter.configurationInheritanceOptions)),
           configuration_base_hash: nativeConfigurationBaseHash(session.startPayload, this.#requireProvider(session.providerInstanceId, session.driverKind), session.mcpToolsets,
@@ -2089,6 +2122,9 @@ export class HarnessSessionManager {
           provider_binding_hash: nativeProviderHash(this.#requireProvider(session.providerInstanceId, session.driverKind)),
         });
       }} : {}),
+      // Opaque public references would need projection inside the durable replacement proof.
+      ...(session.startPayload.continuation_group_key && !session.adapter.publicNativeReference ? {replaceNativeHistory: (failure, open) =>
+        this.#replaceNativeHistory(session, payload.turn_id, failure, open, event => {if (onEvent) onEvent(event); else events.push(event);})} : {}),
       emitEvent: emitAdapterEvent,
     }).finally(() => {
       if (this.#activeTurnControls.get(payload.session_id)?.turnId === payload.turn_id)
@@ -2458,6 +2494,34 @@ export class HarnessSessionManager {
     await closeMcpClientsBestEffort(session.mcpClients);
   }
 
+  /**
+   * Replaces a retained native conversation whose history the provider rejects: durable
+   * intent, a fresh seeded native conversation from the adapter, then one atomic write that
+   * rebinds the continuation key and journals `native.conversation.replaced`. A crash before
+   * completion leaves only a pending intent, which the next replacement supersedes; the
+   * binding never moves without its completed receipt.
+   */
+  async #replaceNativeHistory(session: HarnessSession, turnId: string, failure: NativeHistoryUnusableError,
+    open: OpenNativeConversation, deliver: (event: HcpHarnessEventPayload) => void): ReturnType<ReplaceNativeHistory> {
+    const key = session.startPayload.continuation_group_key!;
+    const conversation = this.#stateStore.getNativeConversation(key);
+    // Only the conversation this session owns can be replaced; anything else keeps the original failure.
+    if (!conversation || conversation.native_thread_id !== failure.nativeReference || conversation.last_session_id !== session.sessionId) throw failure;
+    const intent = {turn_id: turnId, reason: failure.reason, source_native_thread_id: failure.nativeReference};
+    if (nativeHistoryReplacementSpent(conversation, intent)) return {outcome: "spent"};
+    this.#stateStore.beginNativeHistoryReplacement(key, intent);
+    const opened = await open();
+    const data = harnessNativeConversationReplacementSchema.parse({reason: failure.reason, previous_native_reference: failure.nativeReference,
+      native_reference: opened.native_reference, seed: opened.seed});
+    const event: HcpHarnessEventPayload = {session_id: session.sessionId, sequence: this.#stateStore.nextEventSequence(session.sessionId),
+      event_type: "native.conversation.replaced", created_at: new Date().toISOString(), turn_id: turnId, data};
+    this.#stateStore.completeNativeHistoryReplacement(key, {replacement_native_thread_id: opened.native_reference,
+      ...(opened.native_fresh ? {native_fresh: true} : {}), seed: opened.seed}, event);
+    this.#publishPersistedEvent(event);
+    deliver(event);
+    return {outcome: "replaced", opened};
+  }
+
   #event(
     sessionId: string,
     turnId: string | undefined,
@@ -2537,6 +2601,8 @@ export class HarnessSessionManager {
       nativeWorkState = state;
       data = {work};
     }
+    if (eventType === "native.conversation.replaced")
+      throw new HarnessAdapterError("native_history_replacement_owned", "Native conversation replacement is owned by the runner.");
     if (eventType === "native.work.retired" && !nativeWorkState)
       throw new HarnessAdapterError("native_work_retirement_owned", "Native work retirement is owned by the runner.");
     const sequence: number = this.#stateStore.nextEventSequence(sessionId);
@@ -2615,7 +2681,7 @@ function defaultMcpClientFactory(request: HarnessMcpClientRequest): HarnessMcpCl
     },
     proofSigner: request.proofSigner,
   });
-  if (request.driverKind === "claude" || request.driverKind === "opencode") {
+  if (request.driverKind === "claude" || request.driverKind === "opencode" || request.driverKind === "acp") {
     return new McpProxyServer({
       attachment: request.attachment,
       upstream,

@@ -34,15 +34,17 @@ import {
   nativeExecutionCapabilities,
   validateNativeStart,
 } from "./native-turn.js";
+import type { NativeTurnLimits } from "./native-turn-monitor.js";
 import { createClaudeTurn, type ClaudeQueryFactory } from "./claude-runtime.js";
-import {claudeConversation, readClaudeOwnedHistory, type ClaudeSessionHelper} from "./claude-conversation.js";
+import {claudeConversation, openReplacementClaudeConversation, readClaudeOwnedHistory, type ClaudeSessionHelper} from "./claude-conversation.js";
 import {PersistentClaudeSession} from "./claude-session.js";
 import {claudeModelCatalog} from "./claude-models.js";
 import type {HarnessModel} from "@harness-control/protocol";
 export type ClaudeHarnessAdapterOptions = {
   processSpawner?: CliProcessSpawner;
   probeTimeoutMs?: number;
-  turnTimeoutMs?: number;
+  /** Liveness limits for native turns; production uses NATIVE_TURN_LIMITS. */
+  turnLimits?: NativeTurnLimits;
   processKillGraceMs?: number;
   queryFactory?: ClaudeQueryFactory;
   sessionHelper?: ClaudeSessionHelper;
@@ -85,7 +87,7 @@ export class ClaudeHarnessAdapter implements HarnessAdapter {
     this.#processKillGraceMs = options.processKillGraceMs ?? 1_000;
     this.#turns = new NativeTurns(
       "claude",
-      options.turnTimeoutMs ?? 10 * 60 * 1000,
+      options.turnLimits,
     );
     this.#execute = createClaudeTurn(options.queryFactory);
   }
@@ -234,7 +236,7 @@ export class ClaudeHarnessAdapter implements HarnessAdapter {
   async sendTurn(
     input: HarnessAdapterTurnInput,
   ): Promise<HarnessAdapterEvent[]> {
-    return this.#turns.run(input, async (request, signal, emit) => {
+    return this.#turns.run(input, async (request, signal, emit, monitor) => {
       await this.validateStart({
         payload: request.startPayload,
         provider: request.provider,
@@ -242,10 +244,13 @@ export class ClaudeHarnessAdapter implements HarnessAdapter {
       if (request.startPayload.execution_profile === "interactive") {
         const runtime = this.#persistent.get(request.payload.session_id);
         if (!runtime) throw new HarnessAdapterError("native_owner_unavailable", "The interactive Claude session has no live owner.");
-        return runtime.run(request, signal, emit);
+        return runtime.run(request, signal, emit, monitor);
       }
-      return this.#execute(request, signal, emit);
-    });
+      return this.#execute(request, signal, emit, monitor);
+      // The interactive owner loses its native query on a missing session; only turn-lifetime
+      // runtimes can retry on a replacement within the same turn.
+    }, input.startPayload.execution_profile === "interactive" ? undefined
+      : (request, failure, signal) => openReplacementClaudeConversation(request, failure, signal, this.#sessionHelper));
   }
   async cancelTurn(
     input: HarnessAdapterCancelInput,

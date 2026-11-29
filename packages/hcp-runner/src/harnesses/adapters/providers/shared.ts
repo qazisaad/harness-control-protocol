@@ -162,3 +162,9 @@ export function cliMcpServerConfigName(name: string, errorPrefix: string): strin
   }
   return name;
 }
+
+/** The one prompt shape for conversation context that travels with a request instead of native history. */
+export function promptWithContext(source: "supplied by the application" | "recovered by HCP from the previous native conversation",
+  encodedMessages: string, request: string): string {
+  return `Conversation context ${source}:\n${encodedMessages}\n\nCurrent user request:\n${request}`;
+}

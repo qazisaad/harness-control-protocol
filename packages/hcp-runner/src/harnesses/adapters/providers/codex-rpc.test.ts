@@ -3,7 +3,7 @@ import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { CodexRpc } from "./codex-rpc.js";
+import { CodexRpc, CodexRpcUnresponsiveError, CODEX_REQUEST_DEADLINE_MS, CODEX_INITIALIZE_DEADLINE_MS } from "./codex-rpc.js";
 
 async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), "hcp-native-rpc-"));
@@ -26,6 +26,8 @@ createInterface({input: process.stdin}).on("line", line => {
     send({id:value.params.id,method:"item/tool/call",params:{}});
   } else if (value.method === "ping") {
     send({id:value.id,result:{alive:true}});
+  } else if (value.method === "hang") {
+    // A hung app-server: the request is read and never answered.
   } else if (value.method === "delayed-read") {
     setTimeout(() => send({id:value.id,result:{late:true}}), 100);
   } else if (value.method === "bound-probe") {
@@ -155,4 +157,34 @@ test("unsafe native request IDs fail before callback dispatch", {timeout: 5000},
       assert.equal((await failure as Error & {code: string}).code, "codex_protocol_error");
     } finally {await close();}
   }
+});
+
+test("an unanswered request fails with a typed deadline and retires the app-server", {timeout: 5000}, async () => {
+  const {rpc, close} = await fixture();
+  try {
+    const failures: Error[] = [];
+    rpc.onFailure = error => {failures.push(error);};
+    const other = rpc.request("hang", {}, {deadlineMs: 60_000});
+    const started = Date.now();
+    await assert.rejects(rpc.request("hang", {}, {deadlineMs: 150}), (error: unknown) =>
+      error instanceof CodexRpcUnresponsiveError && error.code === "native_runtime_unresponsive" && error.method === "hang");
+    assert.ok(Date.now() - started < 2_000);
+    // Every request pending on the hung app-server settles with the same cause instead of waiting for its own deadline.
+    await assert.rejects(other, (error: unknown) => error instanceof CodexRpcUnresponsiveError);
+    await rpc.process.closed;
+    // A retired app-server is never offered another request.
+    await assert.rejects(rpc.request("ping", {}), (error: unknown) => error instanceof CodexRpcUnresponsiveError);
+    assert.equal(failures.length, 1);
+  } finally { await close(); }
+});
+
+test("answered requests clear their deadline and every method has an owned bound", {timeout: 5000}, async () => {
+  const {rpc, close} = await fixture();
+  try {
+    assert.deepEqual(await rpc.request("delayed-read", {}, {deadlineMs: 2_000}), {late: true});
+    assert.deepEqual(await rpc.request("ping", {}), {alive: true});
+    assert.equal(CODEX_INITIALIZE_DEADLINE_MS, 30_000);
+    assert.equal(CODEX_REQUEST_DEADLINE_MS, 120_000);
+    assert.throws(() => rpc.request("ping", {}, {deadlineMs: 0}), RangeError);
+  } finally { await close(); }
 });

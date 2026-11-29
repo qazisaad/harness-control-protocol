@@ -21,6 +21,8 @@ import {
   harnessNativeGoalRecordSchema,
   harnessApprovalOptionsSchema,
   harnessNativeGoalResultSchema,
+  harnessNativeHistorySeedSchema,
+  harnessNativeConversationReplacementSchema,
   type HostRetainedEventRanges,
   type LocalActionErrorPayload,
   type LocalActionRequestPayload,
@@ -141,6 +143,29 @@ const nativeWorkStateSchema = z.object({scope: z.object({provider_instance_id: z
   closure_unconfirmed: z.literal(true).optional()}).strict();
 export type NativeWorkState = z.infer<typeof nativeWorkStateSchema>;
 
+const nativeHistoryReplacementIntentSchema = z.object({turn_id: z.string().min(1).max(512),
+  reason: z.enum(["encrypted_content_rejected", "session_missing"]), source_native_thread_id: z.string().min(1).max(512)}).strict();
+/**
+ * Durable proof that HCP replaced an unusable native history. `pending` is written before
+ * any native conversation is created; only `completeNativeHistoryReplacement` moves the
+ * binding to `replacement_native_thread_id`, atomically with its public event.
+ */
+const nativeHistoryReplacementSchema = z.discriminatedUnion("phase", [
+  nativeHistoryReplacementIntentSchema.extend({phase: z.literal("pending")}).strict(),
+  nativeHistoryReplacementIntentSchema.extend({phase: z.literal("completed"), replacement_native_thread_id: z.string().min(1).max(512),
+    native_fresh: z.literal(true).optional(), seed: harnessNativeHistorySeedSchema}).strict()
+    .refine(value => value.replacement_native_thread_id !== value.source_native_thread_id, "A history replacement needs a new native conversation."),
+]);
+export type NativeHistoryReplacementIntent = z.infer<typeof nativeHistoryReplacementIntentSchema>;
+export type NativeHistoryReplacementCompletion = {replacement_native_thread_id: string; native_fresh?: true;
+  seed: z.infer<typeof harnessNativeHistorySeedSchema>};
+
+/** One replacement per failure cause per turn: a retried turn that fails the same way keeps its failure. */
+export function nativeHistoryReplacementSpent(conversation: NativeConversation, intent: Pick<NativeHistoryReplacementIntent, "turn_id" | "reason">): boolean {
+  const prior = conversation.history_replacement;
+  return prior?.phase === "completed" && prior.turn_id === intent.turn_id && prior.reason === intent.reason;
+}
+
 const nativeConversationSchema = z.object({native_thread_id: z.string().min(1), binding_hash: z.string().regex(/^[a-f0-9]{64}$/),
   policy_controls: nativePolicyControlReceiptsSchema.optional(),
   goal_controls: z.array(z.object({command_id: z.string().min(1).max(512), request_hash: z.string().regex(/^[a-f0-9]{64}$/),
@@ -188,7 +213,8 @@ const nativeConversationSchema = z.object({native_thread_id: z.string().min(1), 
     replacement_native_thread_id: z.string().optional(), native_fresh: z.literal(true).optional()}).strict().optional(),
   fork: z.object({command_id: z.string(), target_key: z.string(), target_session_id: z.string(), phase: z.enum(["pending", "completed"]),
     request_hash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
-    result: hcpConversationResultPayloadSchema.optional()}).strict().optional()}).strict();
+    result: hcpConversationResultPayloadSchema.optional()}).strict().optional(),
+  history_replacement: nativeHistoryReplacementSchema.optional()}).strict();
 export type NativeConversation = z.infer<typeof nativeConversationSchema>;
 
 const persistedCommandReceiptSchema = z.discriminatedUnion("outcome", [
@@ -270,6 +296,8 @@ export interface RunnerStateStore {
   completeNativePolicyControl(key: string, sessionId: string, commandId: string, result: HcpConversationResultPayload, event?: HcpHarnessEventPayload): void;
   nativeConversationForSession(sessionId: string): {key: string; conversation: NativeConversation} | undefined;
   retireNativeConversation(key: string): void;
+  beginNativeHistoryReplacement(key: string, intent: NativeHistoryReplacementIntent): void;
+  completeNativeHistoryReplacement(key: string, completion: NativeHistoryReplacementCompletion, event: HcpHarnessEventPayload): void;
   getMcpReview(sessionId: string): PersistedMcpReview | undefined;
   pendingMcpReviews(): PersistedMcpReview[];
   saveMcpReview(review: PersistedMcpReview, event?: HcpHarnessEventPayload): void;
@@ -489,6 +517,8 @@ abstract class BaseRunnerStateStore implements RunnerStateStore {
     const previous = this.data.nativeConversations[key];
     if (!isDeepStrictEqual(previous?.policy_controls ?? [], conversation.policy_controls ?? []))
       throw new Error("Native policy control evidence requires its dedicated atomic dispatch and confirmation path.");
+    if (!isDeepStrictEqual(previous?.history_replacement, conversation.history_replacement))
+      throw new Error("Native history replacement evidence requires its dedicated intent and completion path.");
     for (const receipt of previous?.goal_controls ?? []) {
       const next = conversation.goal_controls?.find(item => item.command_id === receipt.command_id);
       const {result: _previousResult, phase: _previousPhase, ...intent} = receipt;
@@ -554,6 +584,43 @@ abstract class BaseRunnerStateStore implements RunnerStateStore {
   nativeConversationForSession(sessionId: string): {key: string; conversation: NativeConversation} | undefined {
     const entry = Object.entries(this.data.nativeConversations).find(([, conversation]) => conversation.last_session_id === sessionId);
     return entry ? {key: entry[0], conversation: structuredClone(entry[1])} : undefined;
+  }
+
+  beginNativeHistoryReplacement(key: string, input: NativeHistoryReplacementIntent): void {
+    const intent = nativeHistoryReplacementIntentSchema.parse(input), previous = this.data.nativeConversations[key];
+    if (!previous || previous.native_thread_id !== intent.source_native_thread_id)
+      throw new Error("A history replacement must target the conversation's current native binding.");
+    if (nativeHistoryReplacementSpent(previous, intent))
+      throw new Error("This turn already replaced the native history for the same cause.");
+    // A pending intent is never a blocker: its replacement was never bound, so a new
+    // intent supersedes it and any orphaned native conversation stays unreferenced.
+    const next = nativeConversationSchema.parse({...previous, history_replacement: {...intent, phase: "pending"}});
+    this.data.nativeConversations[key] = next;
+    try {this.persist();} catch (failure) {this.data.nativeConversations[key] = previous; throw failure;}
+  }
+
+  completeNativeHistoryReplacement(key: string, completion: NativeHistoryReplacementCompletion, event: HcpHarnessEventPayload): void {
+    const previous = this.data.nativeConversations[key], intent = previous?.history_replacement;
+    if (!previous || intent?.phase !== "pending" || previous.native_thread_id !== intent.source_native_thread_id)
+      throw new Error("A history replacement completes only its durable pending intent.");
+    const {fresh: _fresh, ...binding} = previous;
+    const next = nativeConversationSchema.parse({...binding, native_thread_id: completion.replacement_native_thread_id,
+      ...(completion.native_fresh ? {fresh: true} : {}), updated_at: new Date().toISOString(),
+      history_replacement: {...intent, phase: "completed", replacement_native_thread_id: completion.replacement_native_thread_id,
+        ...(completion.native_fresh ? {native_fresh: true} : {}), seed: completion.seed}});
+    const published = hcpHarnessEventPayloadSchema.parse(event) as HcpHarnessEventPayload;
+    const reported = published.event_type === "native.conversation.replaced" ? harnessNativeConversationReplacementSchema.parse(published.data) : undefined;
+    if (!reported || published.turn_id !== intent.turn_id || published.session_id !== previous.last_session_id
+      || reported.previous_native_reference !== intent.source_native_thread_id || reported.native_reference !== completion.replacement_native_thread_id
+      || reported.reason !== intent.reason || !isDeepStrictEqual(reported.seed, completion.seed))
+      throw new Error("The replacement event must report exactly its durable replacement.");
+    const previousEvents = this.data.events[published.session_id];
+    this.data.nativeConversations[key] = next;
+    try {this.#appendEvent(published); this.persist();} catch (failure) {
+      this.data.nativeConversations[key] = previous;
+      if (previousEvents) this.data.events[published.session_id] = previousEvents; else delete this.data.events[published.session_id];
+      throw failure;
+    }
   }
 
   retireNativeConversation(key: string): void {

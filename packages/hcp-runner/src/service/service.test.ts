@@ -1,0 +1,225 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { describe, it, mock } from "node:test";
+
+import { connectionDirectory } from "../ownership.js";
+import { ConnectionOwnership } from "../ownership.js";
+import { writeRunnerCredentials } from "../pairing/index.js";
+import type { ProviderPackageInstaller } from "../provider-setup/index.js";
+import { launchdPlist, serviceName, systemdUnit, type ServiceSpec } from "./definition.js";
+import { RunnerServiceError, installService, serviceStatus, uninstallService, updateRunner, type RunnerServiceContext } from "./index.js";
+import { ServiceUnsupportedPlatformError, parseLaunchdState, parseSystemdState, serviceManager, type ServiceCommandRunner } from "./manager.js";
+import { parseServiceCommand, runServiceCommand } from "./cli.js";
+import { writeRunnerReady } from "./ready.js";
+
+const URL = "wss://app.example.test/hcp/runner";
+const spec: ServiceSpec = {
+  name: "dev.harness-control.runner.0123456789abcdef",
+  nodePath: "/opt/node 22/bin/node",
+  entryPath: "/Users/a&b/.hcp-runner/runtime/current/node_modules/@harness-control/runner/dist/index.js",
+  configPath: "/Users/a&b/.hcp-runner/connections/0123456789abcdef/runner.json",
+  logPath: "/Users/a&b/.hcp-runner/logs/runner-0123456789abcdef.log",
+  workingDirectory: "/Users/a&b",
+  path: "/opt/homebrew/bin:/usr/bin:/bin",
+};
+
+describe("service definitions", () => {
+  it("renders a LaunchAgent that restarts only after a crash and logs to the runner logs folder", () => {
+    const plist = launchdPlist(spec);
+    assert.match(plist, /<key>Label<\/key>\s*<string>dev\.harness-control\.runner\.0123456789abcdef<\/string>/);
+    assert.match(plist, /<array>\s*<string>\/opt\/node 22\/bin\/node<\/string>\s*<string>\/Users\/a&amp;b\/\.hcp-runner\/runtime\/current\/[^<]+<\/string>\s*<string>run<\/string>\s*<string>--config<\/string>\s*<string>\/Users\/a&amp;b\/\.hcp-runner\/connections\/0123456789abcdef\/runner\.json<\/string>\s*<\/array>/);
+    assert.match(plist, /<key>KeepAlive<\/key>\s*<dict>\s*<key>SuccessfulExit<\/key>\s*<false\/>/);
+    assert.match(plist, /<key>RunAtLoad<\/key>\s*<true\/>/);
+    assert.match(plist, /<key>StandardErrorPath<\/key>\s*<string>\/Users\/a&amp;b\/\.hcp-runner\/logs\/runner-0123456789abcdef\.log<\/string>/);
+    assert.match(plist, /<key>PATH<\/key>\s*<string>\/opt\/homebrew\/bin:\/usr\/bin:\/bin<\/string>/);
+  });
+
+  it("validates as a property list where plutil exists", { skip: process.platform !== "darwin" }, async () => {
+    const directory = await mkdtemp(join(tmpdir(), "hcp-plist-"));
+    try {
+      const path = join(directory, "runner.plist");
+      await writeFile(path, launchdPlist(spec));
+      await new Promise<void>((resolve, reject) => execFile("/usr/bin/plutil", ["-lint", path], error => error ? reject(error) : resolve()));
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+
+  it("renders a systemd user unit with quoted, escaped ExecStart words", () => {
+    const unit = systemdUnit({ ...spec, name: "hcp-runner-0123456789abcdef", configPath: "/home/u/100%/$HOME/runner.json" });
+    assert.match(unit, /^ExecStart="\/opt\/node 22\/bin\/node" "[^"]+index\.js" "run" "--config" "\/home\/u\/100%%\/\$\$HOME\/runner\.json"$/m);
+    assert.match(unit, /^Restart=on-failure$/m);
+    assert.match(unit, /^StandardOutput=append:\/Users\/a&b\/\.hcp-runner\/logs\/runner-0123456789abcdef\.log$/m);
+    assert.match(unit, /^Environment="PATH=\/opt\/homebrew\/bin:\/usr\/bin:\/bin"$/m);
+    assert.match(unit, /^WantedBy=default\.target$/m);
+    assert.throws(() => systemdUnit({ ...spec, configPath: "/a\nExecStartPre=/bin/evil" }), /line breaks/);
+  });
+
+  it("parses service manager state and refuses unsupported platforms with a typed error", () => {
+    assert.deepEqual(parseLaunchdState({ code: 0, stdout: "\tstate = running\n\tpid = 812\n", stderr: "" }), { kind: "running", pid: 812 });
+    assert.deepEqual(parseLaunchdState({ code: 0, stdout: "\tstate = not running\n", stderr: "" }), { kind: "stopped" });
+    assert.deepEqual(parseLaunchdState({ code: 113, stdout: "", stderr: "Could not find service" }), { kind: "not_loaded" });
+    assert.deepEqual(parseSystemdState({ code: 0, stdout: "LoadState=loaded\nActiveState=active\nMainPID=9\n", stderr: "" }), { kind: "running", pid: 9 });
+    assert.deepEqual(parseSystemdState({ code: 0, stdout: "LoadState=not-found\nActiveState=inactive\nMainPID=0\n", stderr: "" }), { kind: "not_loaded" });
+    assert.throws(() => serviceManager({ platform: "win32", home: "/h", exec: async () => ({ code: 0, stdout: "", stderr: "" }), uid: 1, env: {} }), ServiceUnsupportedPlatformError);
+  });
+
+  it("parses only the documented commands", () => {
+    assert.deepEqual(parseServiceCommand("service", ["install", URL]), { kind: "install", controlPlaneUrl: URL });
+    assert.deepEqual(parseServiceCommand("update", ["--version", "0.7.0"]), { kind: "update", version: "0.7.0" });
+    assert.deepEqual(parseServiceCommand("update", []), { kind: "update" });
+    for (const [command, args] of [["service", ["install"]], ["service", ["start", URL]], ["service", ["install", URL, "--x"]], ["update", ["0.7.0"]]] as const) {
+      assert.throws(() => parseServiceCommand(command, [...args]));
+    }
+  });
+});
+
+/**
+ * A fake launchd: loading or restarting "starts" the runner from `runtime/current`, which writes its
+ * ready marker only for versions in `healthy`. The runtime install, link swap and marker files are real.
+ */
+async function fixture(options: { healthy: string[]; paired?: boolean }) {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "hcp-service-")));
+  const directory = connectionDirectory(URL, home);
+  await mkdir(directory, { recursive: true });
+  const configPath = join(directory, "runner.json");
+  const config = { runner_id: "runner-1", host_id: "host-1", control_plane_url: URL, credentials_path: join(directory, "credentials.json") };
+  await writeFile(configPath, JSON.stringify(config));
+  if (options.paired !== false) await writeRunnerCredentials(config.credentials_path, { credential_id: "c", credential_secret: "s", runner_id: "runner-1", host_id: "host-1", control_plane_url: URL, issued_at: new Date().toISOString(), mcp_proof_secret: "m" });
+
+  const commands: string[] = [];
+  const loaded = new Set<string>();
+  const installs: string[] = [];
+  const runtimeRoot = join(home, ".hcp-runner", "runtime");
+  const start = async (name: string) => {
+    const version = await readlink(join(runtimeRoot, "current"));
+    const key = name.split(".").at(-1)!;
+    if (options.healthy.includes(version)) await writeRunnerReady(join(home, ".hcp-runner", "connections", key), version, process.pid);
+  };
+  const exec: ServiceCommandRunner = async (command, args) => {
+    commands.push([basename(command), ...args.map(arg => arg.startsWith(home) ? arg.replace(home, "~") : arg)].join(" "));
+    if (command === process.execPath) {
+      const version = /runtime\/([^/]+)\//.exec(args[0]!)?.[1]?.replace(/\.[0-9a-f-]+\.partial$/, "");
+      return { code: 0, stdout: `hcp-runner ${version} (hcp.v0)\n`, stderr: "" };
+    }
+    const name = args.at(-1)!.split("/").at(-1)!.replace(/\.plist$/, "");
+    if (args[0] === "print") return loaded.has(name) ? { code: 0, stdout: "\tstate = running\n\tpid = 99\n", stderr: "" } : { code: 113, stdout: "", stderr: "Could not find service" };
+    if (args[0] === "bootstrap") { loaded.add(name); await start(name); }
+    if (args[0] === "bootout") loaded.delete(name);
+    if (args[0] === "kickstart") await start(name);
+    if (command === "npm") return { code: 0, stdout: "0.7.0\n", stderr: "" };
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const installer: ProviderPackageInstaller = async ({ packageSpec, prefix }) => {
+    installs.push(packageSpec);
+    await mkdir(join(prefix, "node_modules", "@harness-control", "runner", "dist"), { recursive: true });
+    await writeFile(join(prefix, "node_modules", "@harness-control", "runner", "dist", "index.js"), "");
+  };
+  const logs: string[] = [];
+  const context: RunnerServiceContext = {
+    home, exec, installer, runnerVersion: "0.6.0", nodePath: process.execPath, path: "/usr/bin:/bin", readyTimeoutMs: 300,
+    manager: serviceManager({ platform: "darwin", home, exec, uid: 501, env: {} }),
+    log: message => logs.push(message),
+  };
+  const name = serviceName("darwin", directory);
+  const plistPath = join(home, "Library", "LaunchAgents", `${name}.plist`);
+  return { home, directory, configPath, context, commands, loaded, installs, logs, name, plistPath, runtimeRoot,
+    cleanup: () => rm(home, { recursive: true, force: true }) };
+}
+
+describe("background service", () => {
+  it("installs the paired connection, pins the runtime and keeps it only after it connects", async () => {
+    const f = await fixture({ healthy: ["0.6.0"] });
+    try {
+      await installService(f.context, URL);
+      assert.deepEqual(f.installs, ["@harness-control/runner@0.6.0"]);
+      assert.equal(await readlink(join(f.runtimeRoot, "current")), "0.6.0");
+      const plist = await readFile(f.plistPath, "utf8");
+      assert.ok(plist.includes(join(f.runtimeRoot, "current", "node_modules", "@harness-control", "runner", "dist", "index.js")));
+      assert.ok(plist.includes(`<string>${f.configPath}</string>`));
+      assert.ok(f.commands.includes(`launchctl bootstrap gui/501 ~/Library/LaunchAgents/${f.name}.plist`));
+      assert.ok(f.loaded.has(f.name));
+      assert.equal(await serviceStatus(f.context, URL).then(state => state.kind), "running");
+
+      await uninstallService(f.context, URL);
+      assert.equal(f.loaded.has(f.name), false);
+      assert.equal(existsSync(f.plistPath), false);
+    } finally { await f.cleanup(); }
+  });
+
+  it("removes a service that never connects instead of leaving it restarting", async () => {
+    const f = await fixture({ healthy: [] });
+    try {
+      await assert.rejects(installService(f.context, URL), (error: Error) => error instanceof RunnerServiceError && /did not connect/.test(error.message) && error.message.includes("runner-"));
+      assert.equal(f.loaded.has(f.name), false);
+      assert.equal(existsSync(f.plistPath), false);
+    } finally { await f.cleanup(); }
+  });
+
+  it("refuses an unpaired connection and a connection running in a terminal", async () => {
+    const unpaired = await fixture({ healthy: ["0.6.0"], paired: false });
+    try { await assert.rejects(installService(unpaired.context, URL), /not approved yet/); }
+    finally { await unpaired.cleanup(); }
+
+    const busy = await fixture({ healthy: ["0.6.0"] });
+    const owner = ConnectionOwnership.acquire(busy.directory);
+    try {
+      assert.notEqual(owner, "already_running");
+      await assert.rejects(installService(busy.context, URL), /running in a terminal/);
+      assert.equal(existsSync(busy.plistPath), false);
+    } finally { if (owner !== "already_running") owner.release(); await busy.cleanup(); }
+  });
+
+  it("updates side by side, switches after the health check and prunes old runtimes", async () => {
+    const f = await fixture({ healthy: ["0.6.0", "0.7.0"] });
+    try {
+      await installService(f.context, URL);
+      await mkdir(join(f.runtimeRoot, "0.5.0"));
+      await updateRunner(f.context);
+      assert.ok(f.commands.includes("npm view @harness-control/runner version"));
+      assert.equal(await readlink(join(f.runtimeRoot, "current")), "0.7.0");
+      assert.ok(f.commands.includes(`launchctl kickstart -k gui/501/${f.name}`));
+      assert.deepEqual((await readdir(f.runtimeRoot)).sort(), ["0.6.0", "0.7.0", "current"]);
+      assert.match(f.logs.join("\n"), /Updated 1 background service\(s\) to HCP 0\.7\.0/);
+    } finally { await f.cleanup(); }
+  });
+
+  it("rolls back to the previous runtime when the new version does not reconnect", async () => {
+    const f = await fixture({ healthy: ["0.6.0"] });
+    try {
+      await installService(f.context, URL);
+      await assert.rejects(updateRunner(f.context, "0.7.0"), (error: Error) =>
+        error instanceof RunnerServiceError && /Update to HCP 0\.7\.0 was rolled back/.test(error.message) && /HCP 0\.6\.0 is running again/.test(error.message));
+      assert.equal(await readlink(join(f.runtimeRoot, "current")), "0.6.0");
+      assert.equal(f.commands.filter(command => command === `launchctl kickstart -k gui/501/${f.name}`).length, 2, "restarted onto the new version, then back");
+      assert.ok(existsSync(join(f.runtimeRoot, "0.7.0")), "the failed version stays installed for diagnosis; nothing points at it");
+    } finally { await f.cleanup(); }
+  });
+
+  it("rolls back when the new install does not start, before touching services", async () => {
+    const f = await fixture({ healthy: ["0.6.0"] });
+    try {
+      await installService(f.context, URL);
+      const exec = f.context.exec;
+      const context = { ...f.context, exec: (async (command, args) => command === process.execPath && args[0]?.includes("0.7.0")
+        ? { code: 1, stdout: "", stderr: "SyntaxError: Unexpected token" } : exec(command, args)) as ServiceCommandRunner };
+      await assert.rejects(updateRunner(context, "0.7.0"), /did not start: SyntaxError/);
+      assert.equal(await readlink(join(f.runtimeRoot, "current")), "0.6.0");
+      assert.equal(existsSync(join(f.runtimeRoot, "0.7.0")), false);
+      assert.equal(f.commands.some(command => command.startsWith("launchctl kickstart")), false);
+    } finally { await f.cleanup(); }
+  });
+
+  it("explains that update needs an installed service, and Windows has none", async () => {
+    const f = await fixture({ healthy: [] });
+    try {
+      await assert.rejects(updateRunner(f.context), /No background service is installed/);
+      const error = mock.method(console, "error", () => undefined);
+      try { assert.equal(await runServiceCommand("service", ["install", URL], f.home, "0.6.0", { platform: "win32" }), 1); }
+      finally { error.mock.restore(); }
+      assert.match(error.mock.calls.map(call => call.arguments.join(" ")).join("\n"), /not win32/);
+    } finally { await f.cleanup(); }
+  });
+});

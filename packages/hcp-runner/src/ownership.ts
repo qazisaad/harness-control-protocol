@@ -8,7 +8,7 @@ import { normalizeControlPlaneUrl } from "./pairing/index.js";
 
 const ownerSchema = z.object({ version: z.literal(1), pid: z.number().int().positive(), token: z.string().uuid() }).strict();
 
-export const ALREADY_RUNNING = "HCP is already running for this server. Keep its original terminal open and check the connection status in your app. To restart, press Ctrl+C in that terminal, then run this command again.";
+export const ALREADY_RUNNING = "HCP is already running for this server. Check the connection status in your app. To restart a terminal connection, press Ctrl+C in that terminal, then run this command again. For a background service, use `hcp-runner service status <control-plane-url>`.";
 
 export function connectionDirectory(controlPlaneUrl: string, home: string = homedir()): string {
   const key = createHash("sha256").update(normalizeControlPlaneUrl(controlPlaneUrl)).digest("hex").slice(0, 16);

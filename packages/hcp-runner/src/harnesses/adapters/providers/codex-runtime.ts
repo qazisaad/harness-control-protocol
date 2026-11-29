@@ -17,6 +17,9 @@ import type {
 import { HarnessAdapterError } from "../types.js";
 import { adapterMcpServers, nativeInstructions } from "./shared.js";
 import { selectedEffort, type NativeTurn } from "./native-turn.js";
+import type { NativeTurnMonitor } from "./native-turn-monitor.js";
+import { NativeHistoryUnusableError, codexRejectedHistory, historySeed, type OpenedNativeConversation } from "./native-history.js";
+import { codexMessageItems, readThread } from "../../native-conversation.js";
 import { CodexRpc, type RpcMessage, type RpcRequestHandler } from "./codex-rpc.js";
 import { NativeMcpBridge } from "./native-mcp.js";
 import { recordMcpContinuation } from "./mcp-continuation.js";
@@ -100,13 +103,18 @@ const terminalSchema = z.object({
     id: z.string(),
     status: z.string(),
     error: z.unknown().nullable().optional(),
+    items: z.array(z.object({type: z.string()}).passthrough()).optional(),
   }),
 });
 
-export const runCodexTurn: NativeTurn = (input, signal, emit) => executeCodexTurn(input, signal, emit);
+export const runCodexTurn: NativeTurn = (input, signal, emit, monitor) => executeCodexTurn(input, signal, emit, monitor);
 export const runRetainedCodexTurn = (input: Parameters<NativeTurn>[0], signal: AbortSignal,
-  emit: Parameters<NativeTurn>[2], lease: CodexRuntimeLease) => executeCodexTurn(input, signal, emit, lease);
-async function executeCodexTurn(input: Parameters<NativeTurn>[0], signal: AbortSignal, emit: Parameters<NativeTurn>[2], lease?: CodexRuntimeLease) {
+  emit: Parameters<NativeTurn>[2], monitor: NativeTurnMonitor, lease: CodexRuntimeLease) => executeCodexTurn(input, signal, emit, monitor, lease);
+/** Codex items that run outside the model; the turn may be legitimately silent until they complete. */
+const CODEX_TOOL_ITEMS = new Set(["commandExecution", "mcpToolCall", "dynamicToolCall", "collabAgentToolCall", "fileChange"]);
+const retryNoticeSchema = z.object({threadId: z.string(), turnId: z.string(), willRetry: z.boolean()});
+async function executeCodexTurn(input: Parameters<NativeTurn>[0], signal: AbortSignal, emit: Parameters<NativeTurn>[2],
+  monitor: NativeTurnMonitor, lease?: CodexRuntimeLease) {
   const images = nativeTurnImages(input);
   let interactions: NativeInteractions | undefined;
   let nativeTurnId: string | undefined;
@@ -119,6 +127,8 @@ async function executeCodexTurn(input: Parameters<NativeTurn>[0], signal: AbortS
   const phases = new NativePhaseWaiter();
   let rejectGoalAbort: ((error: Error) => void) | undefined;
   signal.throwIfAborted();
+  // Codex can acknowledge turn/start before it records the user message; only its userMessage item proves delivery.
+  if (input.payload.action !== "compact" && input.payload.goal?.action !== "resume" && !input.mcpContinuation) monitor.trackPrompt();
   if (input.payload.action === "compact" && lease?.work?.busy)
     throw new HarnessAdapterError("native_work_active", "Compaction requires resolved native child ownership.");
   const selection =
@@ -149,8 +159,8 @@ async function executeCodexTurn(input: Parameters<NativeTurn>[0], signal: AbortS
       return;
     }
     if (lease?.started && nativeTurnId) {
-      interruptDeadline = setTimeout(() => {void rpc.process.stop();}, 10_000);
-      interrupt = rpc.request("turn/interrupt", {threadId: lease.started.thread.id, turnId: nativeTurnId}).then(() => undefined,
+      // An unconfirmed interrupt retires the app-server through the RPC deadline owner.
+      interrupt = rpc.request("turn/interrupt", {threadId: lease.started.thread.id, turnId: nativeTurnId}, {deadlineMs: 10_000}).then(() => undefined,
         () => rpc.process.stop());
       void interrupt.catch(() => {});
     } else void rpc.process.stop();
@@ -258,6 +268,9 @@ async function executeCodexTurn(input: Parameters<NativeTurn>[0], signal: AbortS
           context = unavailableContext(observedSelection, "new_native_request");
           emit({event_type: "context.updated", turn_id: input.payload.turn_id, data: {...context}});
         }
+      } else if (message.method === "error") {
+        const notice = retryNoticeSchema.safeParse(message.params);
+        if (notice.success && notice.data.willRetry && notice.data.threadId === threadId && notice.data.turnId === nativeTurnId) monitor.retrying();
       } else if (message.method === "model/rerouted") {
         const event = z.object({threadId: z.string(), turnId: z.string()}).extend({fromModel: z.string().min(1).max(512), toModel: z.string().min(1).max(512), reason: z.string().max(2048)}).parse(message.params);
         if (event.threadId !== threadId || event.turnId !== nativeTurnId) return;
@@ -303,6 +316,11 @@ async function executeCodexTurn(input: Parameters<NativeTurn>[0], signal: AbortS
           (nativeTurnId && event.turnId !== nativeTurnId)
         )
           return;
+        if (event.item.type === "userMessage") monitor.promptRecorded();
+        if (CODEX_TOOL_ITEMS.has(event.item.type)) {
+          if (message.method === "item/started") monitor.hold(`item:${event.item.id}`);
+          else monitor.release(`item:${event.item.id}`);
+        }
         if (event.item.type === "commandExecution") {
           emit({event_type: message.method === "item/started" ? "command.started" : "command.completed", turn_id: input.payload.turn_id,
             data: {command_id: event.item.id, ...(event.item.command !== undefined ? {command: event.item.command} : {}),
@@ -404,6 +422,7 @@ async function executeCodexTurn(input: Parameters<NativeTurn>[0], signal: AbortS
           (nativeTurnId && event.turn.id !== nativeTurnId)
         )
           return;
+        if (event.turn.items?.some(item => item.type === "userMessage")) monitor.promptRecorded();
         rootUsage.begin(event.turn.id);
         emit({event_type: "usage.updated", turn_id: input.payload.turn_id, data: {...rootUsage.snapshot(event.turn.status === "completed" && event.turn.error == null)}});
         interrupted = event.turn.status === "interrupted";
@@ -416,6 +435,8 @@ async function executeCodexTurn(input: Parameters<NativeTurn>[0], signal: AbortS
           (finalText === undefined && !completedPlan && input.payload.action !== "compact" && !goalOwner)
         ) {
           settled = true; live = false;
+          if (event.turn.status === "failed" && codexRejectedHistory(event.turn.error))
+            return reject(new NativeHistoryUnusableError("encrypted_content_rejected", threadId));
           reject(
             new HarnessAdapterError(
               "codex_turn_failed",
@@ -432,6 +453,8 @@ async function executeCodexTurn(input: Parameters<NativeTurn>[0], signal: AbortS
       }
     };
     rpc.onNotification = message => {
+      // Any frame proves the app-server is alive, including frames for owned child threads the root waits on.
+      monitor.activity();
       if (!admissionPending) return projectNotification(message);
       pendingBytes += Buffer.byteLength(JSON.stringify(message));
       if (pendingNotifications.length >= 256 || pendingBytes > 1024 * 1024)
@@ -609,6 +632,9 @@ export async function initializeCodexConversation(input: CodexConversationInitia
           ),
           "features.apps": false,
           "tools.update_plan.enabled": true,
+          // Tool calls stop waiting for the detailed reasoning summary to finish. Every
+          // retained profile version (0.160.0-0.161.0) lists this feature.
+          "features.concurrent_reasoning_summaries": true,
           "features.multi_agent": !!lease?.work,
           "sandbox_workspace_write.writable_roots": input.startPayload.sandbox_options?.writable_roots?.map(root => root.path) ?? [],
           ...(input.startPayload.sandbox_options?.network_access === undefined ? {} : {
@@ -696,4 +722,33 @@ export async function initializeCodexConversation(input: CodexConversationInitia
       cursor = inventory.nextCursor ?? undefined;
     } while (cursor);
     return {started, bridge};
+}
+
+/**
+ * Opens the replacement for a Codex thread whose encrypted history the provider rejects.
+ * The new thread is started with the session's exact configuration (dynamic tools are
+ * fixed at thread start), made durable, and seeded with the readable messages of the old
+ * thread. It runs on its own short-lived transport so nothing about the live owner changes
+ * until the runner has durably bound the replacement.
+ */
+export async function openReplacementCodexConversation(input: Parameters<NativeTurn>[0], failure: NativeHistoryUnusableError,
+  signal: AbortSignal): Promise<OpenedNativeConversation> {
+  signal.throwIfAborted();
+  const rpc = new CodexRpc(input.provider.executable_path ?? "codex", input.startPayload.cwd,
+    {...process.env, ...input.provider.env, ...(input.provider.home ? {CODEX_HOME: input.provider.home} : {})});
+  const stop = (): void => {void rpc.process.stop();};
+  signal.addEventListener("abort", stop, {once: true});
+  try {
+    const {started} = await initializeCodexConversation({startPayload: input.startPayload, provider: input.provider,
+      session: {adapter_session_id: input.session.adapter_session_id},
+      ...(input.mcpServers ? {mcpServers: input.mcpServers} : {}), ...(input.mcpToolsets ? {mcpToolsets: input.mcpToolsets} : {})},
+      input.payload.model_selection ?? input.startPayload.model_selection, rpc);
+    const bounded = {request: (method: string, params: unknown) => rpc.request(method, params, {signal})};
+    const {messages, seed} = historySeed((await readThread(bounded, failure.nativeReference)).turns, "codex");
+    await materializeEmptyCodexConversation(bounded, started.thread.id, input.startPayload.cwd);
+    if (messages.length)
+      z.object({}).strict().parse(await bounded.request("thread/inject_items", {threadId: started.thread.id, items: codexMessageItems(messages)}));
+    signal.throwIfAborted();
+    return {native_reference: started.thread.id, seed};
+  } finally {signal.removeEventListener("abort", stop); await rpc.process.stop();}
 }

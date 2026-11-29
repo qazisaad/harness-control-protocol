@@ -17,6 +17,7 @@ import {
   type HcpHostCapabilitiesUpdatedPayload,
   type HcpHostHeartbeatPayload,
   type HcpHostHelloPayload,
+  type HcpMachineHealth,
   type HcpMessage,
   type HcpSessionSnapshotPayload,
   type HcpConversationResultPayload,
@@ -32,6 +33,7 @@ import type { RunnerConfig } from "../config/index.js";
 import { HarnessAdapterError } from "../harnesses/adapters.js";
 import { HarnessSessionError, HarnessSessionManager, type HarnessReplayResult } from "../harnesses/index.js";
 import { ProviderInstanceRegistry } from "../host/provider-registry.js";
+import { MachineHealthReporter, MachineHealthSampler } from "../host/machine-health.js";
 import { withWorkspaceGit } from "../workspaces/git.js";
 import { LocalActionDispatcher, type LocalActionDispatchOutcome } from "../local-actions/dispatcher.js";
 import { LocalCapabilityExecutor } from "../local-actions/executors.js";
@@ -110,6 +112,8 @@ export type RunnerConnectionOptions = {
   accountUsage?: AccountUsageReader;
   /** Where remote setup installs agents and how it fetches packages; defaults to npm into ~/.hcp-runner/providers. */
   providerSetup?: { installRoot?: string; installer?: ProviderPackageInstaller };
+  /** Samples host resources for heartbeats when the control plane opts in; defaults to the OS sampler. */
+  machineHealth?: () => Promise<HcpMachineHealth>;
 };
 
 export class RunnerConnection {
@@ -140,6 +144,9 @@ export class RunnerConnection {
   #accepted = false;
   #socket: WebSocket | undefined;
   #heartbeatTimer: NodeJS.Timeout | undefined;
+  readonly #machineHealth: () => Promise<HcpMachineHealth>;
+  /** Present only while an accepted connection asked for machine health. */
+  #healthReporter: MachineHealthReporter | undefined;
   #reconnectTimer: NodeJS.Timeout | undefined;
   #reconnectAttempt = 0;
   #closing = false;
@@ -156,6 +163,8 @@ export class RunnerConnection {
     this.#idleMs = options.idleMs ?? 300_000;
     this.#accountUsage = options.accountUsage ?? new AccountUsageReader(options.config);
     this.#runnerVersion = options.runnerVersion;
+    const sampler = new MachineHealthSampler(options.config);
+    this.#machineHealth = options.machineHealth ?? (() => sampler.sample());
     this.#connectionTokenProvider = options.connectionTokenProvider;
     this.#onLog = options.onLog ?? (() => undefined);
     this.#harnessSessions = options.harnessSessions ?? new HarnessSessionManager(options.config);
@@ -182,7 +191,12 @@ export class RunnerConnection {
 
   async connect(): Promise<void> {
     this.#closing = false;
-    this.#unsubscribeEvents ??= this.#harnessSessions.subscribeEvents(event => {if (this.#accepted) this.#sendEventIfConnected(event);},
+    this.#unsubscribeEvents ??= this.#harnessSessions.subscribeEvents(event => {
+      if (!this.#accepted) return;
+      this.#sendEventIfConnected(event);
+      // A failed turn gets a prompt health sample so "out of memory / disk full" is visible beside it.
+      if (event.event_type === "turn.failed") this.#sendHeartbeat(true);
+    },
       error => this.#onLog(error instanceof Error ? error.message : "Session event publication failed."));
     this.#subscribeDemand();
     await this.#openSocket();
@@ -290,6 +304,7 @@ export class RunnerConnection {
         "local_dev_server",
         "durable_at_least_once",
         "session_snapshots",
+        "machine_health",
       ],
       ...(retainedEvents ? { retained_events: retainedEvents } : {}),
     };
@@ -441,6 +456,9 @@ export class RunnerConnection {
     if (this.#closing || !this.#accepted || socket !== this.#socket) return;
     this.#replayRequestedEvents(envelope.payload.resume);
     this.#startHeartbeat(envelope.payload.heartbeat_interval_seconds);
+    // After #startHeartbeat, which clears the previous connection's reporter.
+    const healthInterval = envelope.payload.machine_health_interval_seconds;
+    if (healthInterval !== undefined) this.#healthReporter = new MachineHealthReporter(this.#machineHealth, healthInterval);
     if (this.#demandSource && !this.#idleTimer) this.#idleTimer = setInterval(() => this.#checkIdle(), Math.min(5000, this.#idleMs));
     await this.#harnessSessions.recoverMcpReviews(event => this.#sendEventIfConnected(event),
       (completion, sessionId, turnId) => this.#watchTurn(completion, sessionId, turnId));
@@ -775,17 +793,34 @@ export class RunnerConnection {
   #startHeartbeat(intervalSeconds: number): void {
     this.#stopHeartbeat();
     const intervalMs: number = Math.max(1, intervalSeconds) * 1000;
-    this.#heartbeatTimer = setInterval(() => {
+    this.#heartbeatTimer = setInterval(() => this.#sendHeartbeat(false), intervalMs);
+  }
+
+  /** Health rides on the existing heartbeat: no extra timer or message type. */
+  #sendHeartbeat(afterFailure: boolean): void {
+    const socket = this.#socket;
+    const reporter = this.#healthReporter;
+    const health = reporter ? reporter.take(afterFailure).catch((error: unknown) => {
+      // The heartbeat itself must still go out; the missing sample is reported, not hidden.
+      this.#onLog(`Machine health sample failed: ${error instanceof Error ? error.message : String(error)}`);
+      return undefined;
+    }) : Promise.resolve(undefined);
+    void health.then(machineHealth => {
+      if (afterFailure && !machineHealth) return;
+      // Sampling is async; the socket may have closed or been replaced meanwhile.
+      if (!this.#accepted || socket !== this.#socket || socket?.readyState !== WebSocket.OPEN) return;
       const payload: HcpHostHeartbeatPayload = {
         host_id: this.#config.host_id ?? this.#config.runner_id,
-        status: "online",
+        status: reporter?.conditions.length ? "degraded" : "online",
         active_sessions: this.#harnessSessions.activeSessionCount(),
+        ...(machineHealth ? { machine_health: machineHealth } : {}),
       };
       this.#send(createHcpEnvelope("host.heartbeat", payload));
-    }, intervalMs);
+    });
   }
 
   #stopHeartbeat(): void {
+    this.#healthReporter = undefined;
     if (this.#heartbeatTimer) {
       clearInterval(this.#heartbeatTimer);
       this.#heartbeatTimer = undefined;

@@ -135,6 +135,8 @@ export type HarnessAdapterTurnInput = {
   registerActiveTurnControls?: (controls: HarnessActiveTurnControls | undefined) => void;
   publishContent?: (value: unknown) => HarnessContentReference;
   persistNativeThread?: (threadId: string) => void;
+  /** Present only when the runner owns a retained continuation it can durably rebind. */
+  replaceNativeHistory?: import("./providers/native-history.js").ReplaceNativeHistory;
   emitEvent?: (event: HarnessAdapterEvent) => void;
 };
 

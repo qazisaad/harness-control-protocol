@@ -164,6 +164,20 @@ test("public idle policy changes retain the physical Claude owner, durable revis
   } finally {await f.cleanup();}
 });
 
+test("persistent Claude labels its cumulative modelUsage ledger by what it covers and bills root usage per turn", async () => {
+  const f = await fixture();
+  const usage = (events: HcpHarnessEventPayload[]) => {
+    const final = (events.at(-1)!.data as {final_output: {usage: {scope: string; status: string; input_tokens: number}}}).final_output.usage;
+    const root = events.filter(event => event.event_type === "usage.updated").map(event => event.data as {scope: string; input_tokens: number});
+    return {ledger: [final.scope, final.status, final.input_tokens], root: root.map(value => [value.scope, value.input_tokens])};
+  };
+  try {
+    // The fixture's ledger grows by 10 input tokens per prompt; result.usage is 10 per turn.
+    assert.deepEqual(usage(await f.send("one", "first")), {ledger: ["turn", "complete", 10], root: [["turn", 10]]});
+    assert.deepEqual(usage(await f.send("two", "second")), {ledger: ["conversation", "complete", 20], root: [["turn", 10]]});
+  } finally {await f.cleanup();}
+});
+
 test("public idle policy control refuses undeclared launch authority before native dispatch", async () => {
   const f = await fixture();
   try {

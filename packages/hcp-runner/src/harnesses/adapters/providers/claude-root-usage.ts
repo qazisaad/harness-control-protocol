@@ -1,5 +1,5 @@
 import {z} from "zod";
-import type {HarnessRootUsageSnapshot} from "@harness-control/protocol";
+import type {HarnessRootUsageSnapshot, HarnessUsageSnapshot} from "@harness-control/protocol";
 
 const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const usageSchema = z.object({input_tokens: count.optional(), output_tokens: count.optional(),
@@ -32,4 +32,31 @@ export function claudeRootUsage(nativeReference: string, result: unknown, comple
   if (completed && envelope.data.subtype === "success" && !envelope.data.is_error && input !== undefined && output !== undefined)
     return {...base, ...counters, status: "complete", input_tokens: input, output_tokens: output};
   return {...base, ...counters, status: "partial"};
+}
+
+type ClaudeModelLedger = Record<string, {inputTokens: number; outputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number}>;
+/** How the native process that produced a result relates to its native conversation's earlier turns. */
+export type ClaudeLedgerOrigin =
+  /** The process created the native session and this is its first result: the ledger holds only this turn. */
+  | "fresh_first_result"
+  /** The process created the native session and has answered earlier turns: the ledger holds the whole conversation. */
+  | "fresh_later_result"
+  /** The process resumed an existing native session. Recent Claude Code restores the earlier turns' model
+   * totals into the ledger, older versions restart it, so it is neither a turn total nor a proven conversation total. */
+  | "resumed";
+
+/** Claude's per-process `modelUsage` ledger and `total_cost_usd`, which include child agents and helper models.
+ * They are cumulative, so only a fresh process's first result may be labeled as one turn. Per-turn root billing
+ * is `claudeRootUsage`, which reads `result.usage`. */
+export function claudeQueryLedgerUsage(result: {modelUsage?: ClaudeModelLedger | undefined; total_cost_usd?: number | undefined},
+  origin: ClaudeLedgerOrigin): HarnessUsageSnapshot {
+  const usages = Object.values(result.modelUsage ?? {});
+  const input = usages.reduce((sum, usage) => sum + usage.inputTokens + usage.cacheReadInputTokens + usage.cacheCreationInputTokens, 0);
+  const output = usages.reduce((sum, usage) => sum + usage.outputTokens, 0);
+  return {scope: origin === "fresh_first_result" ? "turn" : "conversation",
+    status: result.modelUsage && origin !== "resumed" ? "complete" : "partial", source: "claude.sdk.result.modelUsage",
+    ...(result.modelUsage ? {input_tokens: input, output_tokens: output, total_tokens: input + output,
+      cached_input_tokens: usages.reduce((sum, usage) => sum + usage.cacheReadInputTokens, 0),
+      cache_creation_input_tokens: usages.reduce((sum, usage) => sum + usage.cacheCreationInputTokens, 0)} : {}),
+    ...(result.total_cost_usd !== undefined ? {cost_usd: result.total_cost_usd} : {})};
 }

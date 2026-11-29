@@ -59,6 +59,7 @@ You don't need everything. Stop at the level your product needs.
 | [Workspace management](workspace-management.md) | 1 | Adding and listing folders |
 | [Installing coding agents](provider-setup.md) | 1 | Local install, update and status; optional app-triggered setup |
 | [Runner ownership](runner-ownership.md) | 1 | One runner per machine and endpoint |
+| [Background service](background-service.md) | 1 | Running without a terminal, safe updates, keep-awake, machine health |
 | [Public packages](public-packages.md) | 1–2 | SDK, commands, completion |
 | [Architecture](architecture.md) | 2 | Runner boundaries and MCP responsibilities |
 | [MCP stdio and attachments](mcp-stdio-and-cursor.md) | 2 | Attaching MCP tool servers |

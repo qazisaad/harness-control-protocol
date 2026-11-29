@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -110,6 +111,10 @@ test("CLI crash recovery preserves identity, excludes run/connect competitors, a
     const credentials = await readFile(config.credentials_path!, "utf8");
     const first = cli(["connect", endpoint, "--no-browser"]);
     await until(() => received.some(message => message.type === "host.capabilities.updated"));
+    // The connected runner publishes its ready marker in the connection it owns (the service health check).
+    await until(() => existsSync(join(directory, "runner-ready.json")));
+    const ready = JSON.parse(await readFile(join(directory, "runner-ready.json"), "utf8")) as { version: string; pid: number };
+    assert.equal(ready.pid, first.process.pid);
     const duplicate = cli(["connect", endpoint]);
     assert.equal((await duplicate.exited)[0], 0, duplicate.output());
     assert.match(duplicate.output(), /already running/);
