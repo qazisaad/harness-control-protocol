@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {mkdtemp, readFile, rm} from "node:fs/promises";
+import {mkdtemp, readFile, rm, watch} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {test} from "node:test";
@@ -137,6 +137,32 @@ test("cancel mid-turn sends session/cancel, ends the turn once, and the session 
     assert.equal(terminal(events).event_type, "turn.cancelled");
     assert.ok((await f.frames()).some(frame => frame.method === "session/cancel"));
     assert.equal(terminal(await turn(f, "turn-2", "after")).event_type, "turn.completed");
+  } finally {await f.close();}
+});
+
+test("cancel during model selection stops setup without sending a prompt", async () => {
+  const f = await fixture({FAKE_ACP_MODELS: "1", FAKE_ACP_HOLD_MODEL: "1"});
+  try {
+    await f.manager.startSession(f.start);
+    // Observe the real stdio fixture's request receipt, rather than relying on
+    // a sleep to guess which phase the adapter has reached.
+    const changes = watch(f.cwd, {signal: AbortSignal.timeout(5_000)});
+    const selected = (async () => {
+      for await (const _change of changes) {
+        if ((await f.frames()).some(frame => frame.method === "session/set_model")) return;
+      }
+      throw new Error("The model-selection request was not observed");
+    })();
+    const events: Event[] = [];
+    const completed = f.manager.sendTurn({session_id: "session", turn_id: "turn-1", input: "must not start",
+      model_selection: {model: "m2"}}, event => events.push(event));
+    await selected;
+    await changes.return?.();
+    await f.manager.cancelTurn("session", "turn-1");
+    events.push(...await completed);
+    assert.equal(terminal(events).event_type, "turn.cancelled");
+    assert.equal((await f.frames()).filter(frame => frame.method === "session/prompt").length, 0);
+    assert.equal(errorCode(terminal(await turn(f, "turn-2", "after"))), "acp_setup_cancelled");
   } finally {await f.close();}
 });
 

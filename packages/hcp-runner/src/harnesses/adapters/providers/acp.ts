@@ -313,7 +313,8 @@ export class AcpHarnessAdapter implements HarnessAdapter {
     return connection;
   }
 
-  async #selectModel(session: AcpSession, selection: HarnessModelSelection): Promise<void> {
+  async #selectModel(session: AcpSession, selection: HarnessModelSelection, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     if (selection.options?.length) throw new HarnessAdapterError("unsupported_model_option", "The generic ACP driver accepts a model id without options.");
     if (selection.model === session.model) return;
     if (!session.models)
@@ -321,8 +322,20 @@ export class AcpHarnessAdapter implements HarnessAdapter {
     const target = selection.model === ACP_DEFAULT_MODEL ? session.models.initial : selection.model;
     if (!session.models.available.has(target))
       throw new HarnessAdapterError("acp_model_unsupported", `The ACP agent does not offer model '${selection.model}'.`);
-    await session.connection.request("session/set_model", {sessionId: session.nativeId, modelId: target}, this.#deadlines.sessionMs).result;
-    session.model = selection.model;
+    // ACP cancels prompts, not session setup. Retire this connection on setup
+    // cancellation: otherwise an unknown model change can outlive its HCP turn.
+    const cancelSetup = (): void => {
+      void session.connection.retire(new HarnessAdapterError("acp_setup_cancelled", "The ACP session was stopped while selecting its model."));
+    };
+    signal?.addEventListener("abort", cancelSetup, {once: true});
+    try {
+      signal?.throwIfAborted();
+      await session.connection.request("session/set_model", {sessionId: session.nativeId, modelId: target}, this.#deadlines.sessionMs).result;
+      signal?.throwIfAborted();
+      session.model = selection.model;
+    } finally {
+      signal?.removeEventListener("abort", cancelSetup);
+    }
   }
 
   async #runTurn(input: HarnessAdapterTurnInput, signal: AbortSignal, emit: (event: HarnessAdapterEvent) => void,
@@ -334,7 +347,8 @@ export class AcpHarnessAdapter implements HarnessAdapter {
     if (input.payload.images?.length || input.inputFileImages?.length)
       throw new HarnessAdapterError("image_input_unsupported", "The generic ACP driver sends text prompts only.");
     signal.throwIfAborted();
-    await this.#selectModel(session, input.payload.model_selection ?? input.startPayload.model_selection);
+    await this.#selectModel(session, input.payload.model_selection ?? input.startPayload.model_selection, signal);
+    signal.throwIfAborted();
     const turnId = input.payload.turn_id;
     const nativeId = session.nativeId;
     const interactions = new NativeInteractions(input.startPayload, input.payload, {threadId: nativeId, turnId: () => turnId}, emit);
@@ -429,6 +443,7 @@ export class AcpHarnessAdapter implements HarnessAdapter {
       session.connection.bound(prompt.id, this.#deadlines.cancelMs);
     };
     signal.addEventListener("abort", cancel, {once: true});
+    if (signal.aborted) cancel();
     try {
       const {stopReason, usage: reported} = promptResultSchema.parse(await prompt.result);
       const usage = reported ? acpPromptUsage(reported) : undefined;
