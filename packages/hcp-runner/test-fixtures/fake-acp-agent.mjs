@@ -71,6 +71,7 @@ createInterface({input: process.stdin}).on("line", line => {
       text(params.sessionId, "old answer");
       return send({id, result: {}});
     case "session/set_model":
+      if (env.FAKE_ACP_HOLD_MODEL === "1") return;
       return send({id, result: {}});
     case "session/prompt":
       return void prompt(id, params);
