@@ -203,6 +203,8 @@ export function createHcpMessageJsonSchema(): JsonSchema {
       payload.allOf = [{if: {required: ["conversation_transition"]}, then: {
         required: ["continuation_group_key"], properties: {continue_session: {const: true}}, not: {required: ["first_turn"]}}},
         {if: {required: ["expected_native_reference"]}, then: {required: ["continuation_group_key"], properties: {continue_session: {const: true}}, not: {required: ["first_turn"]}}},
+        {if: {required: ["workspace_isolation"], properties: {workspace_isolation: {required: ["cleanup"], properties: {cleanup: {const: "delete_on_exit"}}}}},
+          then: {not: {required: ["continuation_group_key"]}}},
         {if: {required: ["policy_control_authority"]}, then: {required: ["execution_profile", "continuation_group_key"],
           properties: {execution_profile: {const: "interactive"}}}},
         ...["ask", "auto_edits", "full_access"].flatMap(approval_policy => ["user", "native_auto"].map(approval_reviewer => ({

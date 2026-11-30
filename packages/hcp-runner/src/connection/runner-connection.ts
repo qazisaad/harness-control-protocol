@@ -297,6 +297,7 @@ export class RunnerConnection {
         "providers",
         "account_usage",
         "workspaces",
+        "workspace_isolation_git_worktree",
         "mcp_streamable_http",
         "local_filesystem",
         "local_git",
@@ -638,6 +639,9 @@ export class RunnerConnection {
     const events: HcpHarnessEventPayload[] = await this.#harnessSessions.stopSession(
       envelope.payload.session_id,
       envelope.payload.reason,
+      envelope.payload.cleanup_worktree === undefined
+        ? undefined
+        : { cleanupWorktree: envelope.payload.cleanup_worktree },
     );
     await this.#localActionDispatcher.stopDevServersForSession(envelope.payload.session_id);
     return events;

@@ -31,6 +31,8 @@ import {harnessPromptContextSchema, harnessPromptContextPreparedSchema, type Har
 export * from "./prompt-context.js";
 import {harnessOutputSchemaSchema, type HarnessOutputSchema} from "./output-schema.js";
 export * from "./output-schema.js";
+import {harnessWorkspaceIsolationSchema, harnessWorkspaceIsolationResultSchema, type HarnessWorkspaceIsolation, type HarnessWorkspaceIsolationResult} from "./workspace-isolation.js";
+export * from "./workspace-isolation.js";
 import {harnessNativeFeedbackCapabilitiesSchema} from "./feedback.js";
 export * from "./feedback.js";
 import {harnessRateLimitObservationSchema} from "./rate-limits.js";
@@ -628,6 +630,7 @@ export type HcpSessionStartPayload = {
   continue_session: boolean;
   model_selection: HarnessModelSelection;
   workspace_preflight?: WorkspacePreflight;
+  workspace_isolation?: HarnessWorkspaceIsolation;
   local_capability_lease?: LocalCapabilityLease;
   mcp_servers: McpServerAttachment[];
   first_turn?: { turn_id: string; input: string; not_after: string; mode?: "execute" | "plan"; images?: HcpImageInput[]; image_files?: HarnessImageFileReference[]; files?: HarnessTurnFile[]; context?: HarnessPromptContext; output_schema?: HarnessOutputSchema };
@@ -661,6 +664,7 @@ export type HcpTurnCancelPayload = {
 export type HcpSessionStopPayload = {
   session_id: string;
   reason?: string;
+  cleanup_worktree?: boolean;
 };
 
 export type HcpApprovalResponsePayload = {
@@ -1677,6 +1681,7 @@ export const hcpSessionStartPayloadSchema = z
   approval_reviewer: z.enum(["user", "native_auto"]).optional(),
     model_selection: harnessModelSelectionSchema,
     workspace_preflight: workspacePreflightSchema.optional(),
+    workspace_isolation: harnessWorkspaceIsolationSchema.optional(),
     local_capability_lease: localCapabilityLeaseSchema.optional(),
     mcp_servers: z.array(mcpServerAttachmentSchema),
     first_turn: z.object({
@@ -1708,6 +1713,8 @@ export const hcpSessionStartPayloadSchema = z
     }
     if (value.conversation_transition && (!value.continue_session || !value.continuation_group_key || value.first_turn))
       ctx.addIssue({code: "custom", message: "A conversation transition requires explicit continuation and cannot include a model turn."});
+    if (value.workspace_isolation?.cleanup === "delete_on_exit" && value.continuation_group_key)
+      ctx.addIssue({code: "custom", path: ["workspace_isolation", "cleanup"], message: "Cannot combine delete_on_exit worktree cleanup with a retained continuation_group_key."});
   });
 
 export const hcpSessionSnapshotRequestPayloadSchema = z
@@ -1754,6 +1761,7 @@ export const hcpSessionStopPayloadSchema = z
   .object({
     session_id: nonEmptyStringSchema,
     reason: nonEmptyStringSchema.optional(),
+    cleanup_worktree: z.boolean().optional(),
   })
   .strict();
 
@@ -2687,6 +2695,7 @@ const sessionEventDataSchema = z
     driver_kind: nonEmptyStringSchema.optional(),
     workspace_id: nonEmptyStringSchema.optional(),
     cwd: nonEmptyStringSchema.optional(),
+    workspace_isolation: harnessWorkspaceIsolationResultSchema.optional(),
     sandbox_mode: z.enum(["read_only", "workspace_write", "danger_full_access"]).optional(),
     state: nonEmptyStringSchema.optional(),
     reason: z.string().optional(),
