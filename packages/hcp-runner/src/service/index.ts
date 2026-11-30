@@ -83,7 +83,7 @@ export async function installService(context: RunnerServiceContext, controlPlane
   const service = serviceFor(context, directory);
   const manager = context.manager;
   // Reinstalling replaces the running service; any other owner is a terminal runner.
-  await manager.unload(service.name);
+  await stopService(context, service);
   const ownership = ConnectionOwnership.acquire(directory);
   if (ownership === "already_running") {
     throw new RunnerServiceError("HCP is running in a terminal for this server. Press Ctrl+C in that terminal, then run this command again; the background service replaces it.");
@@ -115,11 +115,47 @@ export async function installService(context: RunnerServiceContext, controlPlane
   if (manager.installNote) context.log(manager.installNote);
 }
 
+/** Wait for the process to release its connection after the OS accepts a stop request. */
+async function stopService(context: RunnerServiceContext, service: ConnectionService): Promise<void> {
+  const state = await context.manager.state(service.name);
+  await context.manager.unload(service.name);
+  if (state.kind !== "running") return;
+  const deadline = Date.now() + (context.readyTimeoutMs ?? READY_TIMEOUT_MS);
+  for (;;) {
+    const ownership = ConnectionOwnership.acquire(service.directory);
+    if (ownership !== "already_running") { ownership.release(); return; }
+    if (Date.now() >= deadline) throw new RunnerServiceError("The previous runner has not stopped yet. Retry setup after it exits.");
+    await new Promise(resolve => setTimeout(resolve, READY_POLL_MS));
+  }
+}
+
+/** Pair under connection ownership, then use the existing verified runtime update/install lifecycle. */
+export async function setupService(context: RunnerServiceContext, controlPlaneUrl: string, prepare: () => Promise<number>): Promise<void> {
+  const url = normalizeControlPlaneUrl(controlPlaneUrl);
+  const service = serviceFor(context, connectionDirectory(url, context.home));
+  const previousState = await context.manager.state(service.name);
+  const wasLoaded = previousState.kind !== "not_loaded";
+  await stopService(context, service);
+  // A terminal runner is not ours to stop or silently replace.
+  const ownership = ConnectionOwnership.acquire(service.directory);
+  if (ownership === "already_running") throw new RunnerServiceError("HCP is running in a terminal for this server. Press Ctrl+C there, then run setup again.");
+  ownership.release();
+  try {
+    if (await prepare() !== 0) throw new RunnerServiceError("Connection setup did not complete. The background service was not changed.");
+  } finally {
+    // Keep the existing service available if pairing fails; updateRunner also needs loaded services for rollback.
+    if (wasLoaded) await context.manager.load(service.name);
+  }
+  const current = await runtimeOf(context).current();
+  if (current && current !== context.runnerVersion) await updateRunner(context, context.runnerVersion);
+  await installService(context, url);
+}
+
 export async function uninstallService(context: RunnerServiceContext, controlPlaneUrl: string): Promise<void> {
   const url = normalizeControlPlaneUrl(controlPlaneUrl);
   const service = serviceFor(context, connectionDirectory(url, context.home));
   const definitionPath = context.manager.definitionPath(service.name);
-  await context.manager.unload(service.name);
+  await stopService(context, service);
   await rm(definitionPath, { force: true });
   context.log(`Stopped and removed the background service for ${url}. Your setup is saved; run \`hcp-runner connect ${url}\` to connect in a terminal.`);
 }

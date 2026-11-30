@@ -173,7 +173,7 @@ export async function connectMachine(options: ConnectOptions, run: (path: string
     }
     process.removeListener("SIGINT", cancelSetup);
     process.removeListener("SIGTERM", cancelSetup);
-    console.log(`Configuration: ${configPath}\nConnected in this terminal. Press Ctrl+C to disconnect; run the same command to reconnect.\nTo keep HCP running without this terminal, press Ctrl+C, then run: ${shellCommandLine({}, ["hcp-runner", "service", "install", options.controlPlaneUrl])}`);
+    console.log(`Configuration: ${configPath}`);
     return await run(configPath, options.connectionDirectory);
   } finally {
     process.removeListener("SIGINT", cancelSetup);

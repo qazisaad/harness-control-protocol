@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setupMachine } from "../setup.js";
 import { connectMachine, openApprovalBrowser, parseConnectOptions } from "../connect.js";
 import { loadRunnerConfig } from "../config/index.js";
 
@@ -52,6 +53,11 @@ test("guided setup exchanges once, saves private config, starts immediately, and
       await writeFile(path,JSON.stringify({...config,workspaces:[{id:"chosen",path:dir}],workspace_management:{allowed_roots:[dir]}}));
       return 0;
     });
+    let foregroundRuns = 0;
+    for (const platform of ["win32", "darwin"] as const) {
+      await setupMachine([base, "--no-browser", ...(platform === "darwin" ? ["--foreground"] : [])], dir, "0.8.1", async () => { foregroundRuns++; return 0; }, { platform });
+    }
+    assert.equal(foregroundRuns, 2, "Windows and explicit foreground setup reuse the saved pairing and run in the terminal");
     const before = await readFile(options.configPath,"utf8");
     await connectMachine(options, async path => {
       assert.equal(await readFile(path,"utf8"),before); return 0;

@@ -11,9 +11,9 @@ import { ConnectionOwnership } from "../ownership.js";
 import { writeRunnerCredentials } from "../pairing/index.js";
 import type { ProviderPackageInstaller } from "../provider-setup/index.js";
 import { launchdPlist, serviceName, systemdUnit, type ServiceSpec } from "./definition.js";
-import { RunnerServiceError, installService, serviceStatus, uninstallService, updateRunner, type RunnerServiceContext } from "./index.js";
+import { RunnerServiceError, setupService, installService, serviceStatus, uninstallService, updateRunner, type RunnerServiceContext } from "./index.js";
 import { ServiceUnsupportedPlatformError, parseLaunchdState, parseSystemdState, serviceManager, type ServiceCommandRunner } from "./manager.js";
-import { parseServiceCommand, runServiceCommand } from "./cli.js";
+import { parseServiceCommand, runServiceCommand, withServiceOperation } from "./cli.js";
 import { writeRunnerReady } from "./ready.js";
 
 const URL = "wss://app.example.test/hcp/runner";
@@ -130,6 +130,69 @@ async function fixture(options: { healthy: string[]; paired?: boolean }) {
 }
 
 describe("background service", () => {
+  it("serializes setup and update across the shared runtime and releases on failure", async () => {
+    const f = await fixture({ healthy: [] });
+    try {
+      await assert.rejects(withServiceOperation(f.home, async () => {
+        await assert.rejects(withServiceOperation(f.home, async () => assert.fail("must not enter")), /already in use/);
+        throw new Error("setup failed");
+      }), /setup failed/);
+      assert.equal(await withServiceOperation(f.home, async () => 42), 42);
+    } finally { await f.cleanup(); }
+  });
+
+  it("sets up a new background service and upgrades it on the next setup command", async () => {
+    const f = await fixture({ healthy: ["0.6.0", "0.7.0"] });
+    try {
+      let prepared = 0;
+      const prepare = async () => {
+        assert.equal(f.loaded.has(f.name), false, "pairing runs without the previous service owning the connection");
+        const owner = ConnectionOwnership.acquire(f.directory);
+        assert.notEqual(owner, "already_running");
+        if (owner !== "already_running") owner.release();
+        prepared++;
+        return 0;
+      };
+      await setupService(f.context, URL, prepare);
+      await setupService({ ...f.context, runnerVersion: "0.7.0" }, URL, prepare);
+      assert.equal(prepared, 2);
+      assert.equal(await readlink(join(f.runtimeRoot, "current")), "0.7.0");
+      assert.ok(f.loaded.has(f.name));
+      assert.deepEqual(f.installs, ["@harness-control/runner@0.6.0", "@harness-control/runner@0.7.0"]);
+    } finally { await f.cleanup(); }
+  });
+
+  it("restores the running service if pairing fails without changing its runtime", async () => {
+    const f = await fixture({ healthy: ["0.6.0"] });
+    try {
+      await installService(f.context, URL);
+      const failure = new Error("Pairing server unavailable");
+      await assert.rejects(setupService({ ...f.context, runnerVersion: "0.7.0" }, URL, async () => { throw failure; }), error => error === failure);
+      assert.ok(f.loaded.has(f.name));
+      assert.equal(await readlink(join(f.runtimeRoot, "current")), "0.6.0");
+      assert.deepEqual(f.installs, ["@harness-control/runner@0.6.0"]);
+    } finally { await f.cleanup(); }
+  });
+
+  it("does not take over a terminal runner or pair while it owns the connection", async () => {
+    const f = await fixture({ healthy: ["0.6.0"] });
+    const owner = ConnectionOwnership.acquire(f.directory);
+    try {
+      await assert.rejects(setupService(f.context, URL, async () => { assert.fail("must not pair"); }), /running in a terminal/);
+      assert.deepEqual(f.installs, []);
+    } finally { if (owner !== "already_running") owner.release(); await f.cleanup(); }
+  });
+
+  it("rolls back a setup upgrade that cannot reconnect", async () => {
+    const f = await fixture({ healthy: ["0.6.0"] });
+    try {
+      await installService(f.context, URL);
+      await assert.rejects(setupService({ ...f.context, runnerVersion: "0.7.0" }, URL, async () => 0), /rolled back/);
+      assert.equal(await readlink(join(f.runtimeRoot, "current")), "0.6.0");
+      assert.ok(f.loaded.has(f.name));
+    } finally { await f.cleanup(); }
+  });
+
   it("installs the paired connection, pins the runtime and keeps it only after it connects", async () => {
     const f = await fixture({ healthy: ["0.6.0"] });
     try {
