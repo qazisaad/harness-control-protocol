@@ -1,3 +1,5 @@
+import { join } from "node:path";
+import { acquireStateOwnership } from "../ownership.js";
 import { ProviderInstallError, npmPackageInstaller, type ProviderPackageInstaller } from "../provider-setup/index.js";
 import { RunnerServiceError, installService, serviceStatus, uninstallService, updateRunner, type RunnerServiceContext } from "./index.js";
 import { ServiceCommandError, ServiceUnsupportedPlatformError, execServiceCommand, serviceManager, type ServiceCommandRunner } from "./manager.js";
@@ -43,24 +45,37 @@ export async function runServiceCommand(command: "service" | "update", args: str
     console.error(SERVICE_USAGE);
     return 1;
   }
-  const exec = dependencies.exec ?? execServiceCommand;
   try {
-    const context: RunnerServiceContext = {
-      home, exec, runnerVersion,
-      manager: serviceManager({ platform: dependencies.platform ?? process.platform, home, exec, uid: process.getuid?.() ?? 0, env: process.env }),
-      installer: dependencies.installer ?? npmPackageInstaller,
-      nodePath: process.execPath,
-      path: process.env.PATH ?? "/usr/bin:/bin",
-      log: message => console.log(message),
-    };
-    if (parsed.kind === "install") await installService(context, parsed.controlPlaneUrl);
-    else if (parsed.kind === "uninstall") await uninstallService(context, parsed.controlPlaneUrl);
-    else if (parsed.kind === "status") await serviceStatus(context, parsed.controlPlaneUrl);
-    else if (parsed.kind === "update") await updateRunner(context, parsed.version);
+    const context = createServiceContext(home, runnerVersion, dependencies);
+    if (parsed.kind === "status") await serviceStatus(context, parsed.controlPlaneUrl);
+    else await withServiceOperation(home, async () => {
+      if (parsed.kind === "install") await installService(context, parsed.controlPlaneUrl);
+      else if (parsed.kind === "uninstall") await uninstallService(context, parsed.controlPlaneUrl);
+      else if (parsed.kind === "update") await updateRunner(context, parsed.version);
+    });
     return 0;
   } catch (error: unknown) {
     if (!(error instanceof RunnerServiceError || error instanceof ServiceUnsupportedPlatformError || error instanceof ServiceCommandError || error instanceof RunnerRuntimeError || error instanceof ProviderInstallError)) throw error;
     console.error(error.message);
     return 1;
   }
+}
+
+export function createServiceContext(home: string, runnerVersion: string, dependencies: ServiceCliDependencies = {}): RunnerServiceContext {
+  const exec = dependencies.exec ?? execServiceCommand;
+  return {
+      home, exec, runnerVersion,
+      manager: serviceManager({ platform: dependencies.platform ?? process.platform, home, exec, uid: process.getuid?.() ?? 0, env: process.env }),
+      installer: dependencies.installer ?? npmPackageInstaller,
+      nodePath: process.execPath,
+      path: process.env.PATH ?? "/usr/bin:/bin",
+      log: message => console.log(message),
+  };
+}
+
+/** All service mutations share one runtime pointer; serialize their entire lifecycle across processes. */
+export async function withServiceOperation<T>(home: string, operation: () => Promise<T>): Promise<T> {
+  const ownership = acquireStateOwnership(join(home, ".hcp-runner", "service-operation"));
+  try { return await operation(); }
+  finally { ownership.release(); }
 }

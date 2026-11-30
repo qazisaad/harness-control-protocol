@@ -3,14 +3,16 @@
 Local runner for Harness Control Protocol, with Codex, Claude Code, OpenCode, and mock adapters. Requires Node.js 22+ and an HCP-compatible application/control plane. Install and authenticate the coding agents you intend to use locally.
 
 ```sh
-npm install --global @harness-control/runner
-hcp-runner version
-hcp-runner connect https://your-app.example/hcp/runner
+npx --yes @harness-control/runner@0.9.0 setup https://your-app.example/hcp/runner
 ```
 
-Choose which detected agents to enable in the terminal, then approve this computer in the browser that opens. HCP saves its configuration and starts the connection in that terminal; run the same command to reconnect. Add existing project folders from your app after connecting.
+Approve this computer in the browser that opens, then choose coding agents and add existing project folders in your app. Your saved pairing, agents and folders are reused on later setup runs.
 
-To keep HCP running without a terminal, press Ctrl+C once it is connected, then run `hcp-runner service install <url>`. It registers a per-user background service (macOS LaunchAgent or Linux systemd user unit) that starts at login, restarts after a crash and logs to `~/.hcp-runner/logs/`. `hcp-runner service status|uninstall <url>` checks or removes it, and `hcp-runner update` installs a new runner version beside the current one, switches only after the service reconnects, and rolls back otherwise. While agents work, the runner keeps the computer from idle sleep. See [background service](https://github.com/qazisaad/harness-control-protocol/blob/main/docs/background-service.md).
+The `setup` command installs or updates the app-pinned runner and starts a background service on macOS/Linux after browser approval. Windows stays in the terminal; `setup <url> --foreground` explicitly chooses that mode anywhere. Node.js 22+ is required.
+
+For other commands below, use `npx --yes @harness-control/runner@0.9.0` in place of `hcp-runner` if it is not installed globally.
+
+For the lower-level `connect` flow, to keep HCP running without a terminal, press Ctrl+C once it is connected, then run `hcp-runner service install <url>`. It registers a per-user background service (macOS LaunchAgent or Linux systemd user unit) that starts at login, restarts after a crash and logs to `~/.hcp-runner/logs/`. `hcp-runner service status|uninstall <url>` checks or removes it, and `hcp-runner update` installs a new runner version beside the current one, switches only after the service reconnects, and rolls back otherwise. While agents work, the runner keeps the computer from idle sleep. See [background service](https://github.com/qazisaad/harness-control-protocol/blob/main/docs/background-service.md).
 
 Repeating the ordinary `connect` command while HCP is running reports that the original process is still active; it does not start another runner. Check your app for actual connection status. To restart or change setup, press Ctrl+C in the original terminal (or run `hcp-runner service uninstall <url>` for a background service), wait for it to stop, then repeat the command. After a crash, ownership is recovered automatically while preserving saved setup. An older PID lock whose owner cannot be verified produces a diagnostic instead of deleting files. Both `connect` and `run --config` enforce exclusive ownership; see [runner ownership](https://github.com/qazisaad/harness-control-protocol/blob/main/docs/runner-ownership.md).
 

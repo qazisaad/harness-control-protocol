@@ -14,6 +14,7 @@ import { loadRunnerConfig } from "./config/index.js";
 import { RunnerConnection } from "./connection/index.js";
 import { HarnessSessionManager } from "./harnesses/index.js";
 import { consoleLogger } from "./logs/index.js";
+import { setupMachine } from "./setup.js";
 import { connectMachine, parseConnectOptions } from "./connect.js";
 import { runProvidersCommand } from "./provider-setup/cli.js";
 import { runServiceCommand } from "./service/cli.js";
@@ -47,8 +48,16 @@ type PairOptions = {
 export async function main(argv: string[] = process.argv.slice(2), home: string = homedir()): Promise<number> {
   const command: string | undefined = argv[0];
 
+  if (command === "setup") {
+    try { return await setupMachine(argv.slice(1), home, RUNNER_VERSION, (path, directory) => runMachine(path, directory, home)); }
+    catch (error) { console.error(error instanceof Error ? error.message : String(error)); return 1; }
+  }
+
   if (command === "connect") {
-    try { return await connectMachine(parseConnectOptions(argv.slice(1), home), (path, directory) => runMachine(path, directory, home)); }
+    try { return await connectMachine(parseConnectOptions(argv.slice(1), home), (path, directory) => {
+      console.log("Connected in this terminal. Press Ctrl+C to disconnect; run the same command to reconnect.");
+      return runMachine(path, directory, home);
+    }); }
     catch (error) { console.error(error instanceof Error ? error.message : String(error)); return 1; }
   }
 
@@ -160,7 +169,7 @@ export async function main(argv: string[] = process.argv.slice(2), home: string 
     return runControlPlaneCheck(argv.slice(1));
   }
 
-  console.log("Usage: hcp-runner <version|connect|pair|run|service|update|providers|check-control-plane>");
+  console.log("Usage: hcp-runner <version|setup|connect|pair|run|service|update|providers|check-control-plane>");
   return command ? 1 : 0;
 }
 
