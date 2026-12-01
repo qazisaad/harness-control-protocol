@@ -694,6 +694,28 @@ test("remembered Claude approval applies only offered session-local rules", asyn
   } finally {await f.cleanup();}
 });
 
+test("a saved Claude rule is offered as accept_always with its native destination", async () => {
+  const f = await fixture();
+  try {
+    await f.send("first", "spawn");
+    const session = {type: "addRules" as const, destination: "session" as const, behavior: "allow" as const, rules: [{toolName: "Bash", ruleContent: "npm test:*"}]};
+    const user = {...session, destination: "userSettings" as const}, local = {...session, destination: "localSettings" as const};
+    const pending = f.options[0]!.canUseTool!("Bash", {command: "npm test"}, {agentID: "agent", toolUseID: "saved-bash", requestId: "saved", signal: new AbortController().signal,
+      suggestions: [session, user, local, {type: "addRules", destination: "localSettings", behavior: "deny", rules: [{toolName: "Bash"}]}]});
+    void pending.catch(() => {});
+    await until(() => f.events.some(event => event.event_type === "approval.requested"));
+    const data = f.events.find(event => event.event_type === "approval.requested")!.data as {request_id: string; action_hash: string;
+      allowed_decisions: string[]; decision_labels: Record<string, string>; action: string};
+    assert.deepEqual(data.allowed_decisions, ["accept", "accept_for_session", "accept_always", "decline", "cancel"]);
+    assert.deepEqual(data.decision_labels, {accept_for_session: "Allow Bash(npm test:*) for this session",
+      accept_always: "Always allow Bash(npm test:*) (this project, only for you)"});
+    assert.deepEqual(JSON.parse(data.action).details.saved_permission_updates, [local], "the narrowest native destination is chosen");
+    await f.manager.respondToMcpReview({session_id: "session", turn_id: "first", request_id: data.request_id, action_hash: data.action_hash, decision: "accept_always", actor_id: "actor"}, () => {});
+    const result = await pending;
+    assert.deepEqual(result?.behavior === "allow" && result.updatedPermissions, [local]);
+  } finally {await f.cleanup();}
+});
+
 test("provider loss publishes request loss and rejects a retained child callback", async () => {
   const f = await fixture();
   try {

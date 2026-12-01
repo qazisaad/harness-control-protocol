@@ -2,8 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { isAbsolute, relative } from "node:path";
 import { z } from "zod";
-import { harnessNativeRequestIdentitySchema, hcpApprovalResponsePayloadSchema, nativeReviewActionBytes } from "@harness-control/protocol";
-import type { HarnessNativeRequestIdentity, HcpApprovalResponsePayload, HcpInputResponsePayload, HcpSessionStartPayload, HcpTurnSendPayload } from "@harness-control/protocol";
+import { HARNESS_APPROVAL_DECISIONS, harnessNativeRequestIdentitySchema, hcpApprovalResponsePayloadSchema, nativeReviewActionBytes } from "@harness-control/protocol";
+import type { HarnessApprovalDecision, HarnessApprovalDecisionLabels, HarnessNativeRequestIdentity, HcpApprovalResponsePayload, HcpInputResponsePayload, HcpSessionStartPayload, HcpTurnSendPayload } from "@harness-control/protocol";
 import {nativeFormSchema} from "./native-form.js";
 import { HarnessAdapterError, type HarnessAdapterEvent } from "./adapters/types.js";
 
@@ -94,7 +94,12 @@ export class NativeInteractions {
     });
   }
 
-  approval(params: unknown, requestType: "command" | "file_read" | "file_change" | "permissions" | "other", signal: AbortSignal, nativeRequest?: HarnessNativeRequestIdentity, options: {rejectionFeedback?: boolean} = {}): Promise<ApprovalReply> {
+  /**
+   * Offers a native approval. Adapters translate the provider's offered choices into HCP decision
+   * names in `availableDecisions` and may describe them in `decisionLabels`.
+   */
+  approval(params: unknown, requestType: "command" | "file_read" | "file_change" | "permissions" | "other", signal: AbortSignal, nativeRequest?: HarnessNativeRequestIdentity,
+    options: {rejectionFeedback?: boolean; decisionLabels?: HarnessApprovalDecisionLabels} = {}): Promise<ApprovalReply> {
     const rejectionFeedback = options.rejectionFeedback === true;
     if (!this.turn.turn_id) throw new HarnessAdapterError("native_request_scope", "Native approvals require an admitted turn origin.");
     return this.#serialize(async () => {
@@ -111,9 +116,18 @@ export class NativeInteractions {
       const permitsAccept = this.start.sandbox_mode === "danger_full_access" ||
         (scope.additionalPermissions == null && (!scope.grantRoot || (!isAbsolute(grantPath) && grantPath !== ".." && !grantPath.startsWith(`..${process.platform === "win32" ? "\\" : "/"}`)))
           && (requestType !== "file_change" || this.start.sandbox_mode === "workspace_write"));
-      const allowed = (["accept", "accept_for_session", "decline", "cancel"] as const).filter(decision =>
-        (!advertised || advertised.includes(decision)) && (!["accept", "accept_for_session"].includes(decision) || permitsAccept)
-        && (decision !== "accept_for_session" || !!this.start.execution_profile && this.start.execution_profile !== "isolated" && advertised?.includes(decision)));
+      // Remembered decisions outlive this request (session cache or a saved native rule). They are
+      // offered only when the provider explicitly advertised them and the session runs under a
+      // non-isolated execution profile, so an isolated consumer can never change native policy.
+      const remembers = !!this.start.execution_profile && this.start.execution_profile !== "isolated";
+      const remembered = new Set<HarnessApprovalDecision>(["accept_for_session", "accept_always", "decline_always"]);
+      const accepting = new Set<HarnessApprovalDecision>(["accept", "accept_for_session", "accept_always"]);
+      const allowed = HARNESS_APPROVAL_DECISIONS.filter(decision =>
+        (remembered.has(decision) ? remembers && !!advertised?.includes(decision) : !advertised || advertised.includes(decision))
+        && (!accepting.has(decision) || permitsAccept));
+      const decisionLabels = Object.fromEntries(Object.entries(options.decisionLabels ?? {})
+        .filter(([decision, label]) => allowed.includes(decision as HarnessApprovalDecision) && !!label?.trim())
+        .map(([decision, label]) => [decision, label!.trim().slice(0, 512)]));
       if (!allowed.length) throw new HarnessAdapterError("native_decisions_unsupported", "Native provider offered no supported decision.");
       const expires = this.#expires();
       const reply = await this.#wait<ApprovalReply>(signal,
@@ -122,6 +136,7 @@ export class NativeInteractions {
             provider_instance_id: this.start.provider_instance_id, driver_kind: this.start.driver_kind, request_type: requestType,
             ...(this.nativeWorkId ? {native_work_id: this.nativeWorkId} : {}),
             risk_class: "high", action, action_hash: actionHash, ...(rejectionFeedback ? {rejection_feedback_supported: true} : {}), allowed_decisions: allowed,
+            ...(Object.keys(decisionLabels).length ? {decision_labels: decisionLabels} : {}),
             expires_at: new Date(expires).toISOString(), display: {title: {command: "Approve native command", file_read: "Approve native file read",
               file_change: "Approve native file change", permissions: "Approve native permissions", other: "Approve native action"}[requestType], detail: `Native item ${binding.itemId}`}}}));
       return reply;

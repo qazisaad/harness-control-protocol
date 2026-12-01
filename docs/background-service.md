@@ -7,7 +7,7 @@ By default `hcp-runner connect <url>` runs in the terminal that started it. Clos
 With Node.js 22 or newer installed, run the exact version supplied by your app:
 
 ```sh
-npx --yes @harness-control/runner@0.8.2 setup https://your-app.example/hcp/runner
+npx --yes @harness-control/runner@0.9.0 setup https://your-app.example/hcp/runner
 ```
 
 This downloads the runner without a global installation, discovers coding agents, reuses saved setup, opens browser approval when necessary, and installs a verified background service on macOS/Linux. The command exits after that service connects; the terminal may then close. Running the same app-provided command again updates the shared background runtime to that exact version and reconnects the selected endpoint. Updates restart all installed HCP services, so finish active turns first. A failed update rolls back to the previous version. Pairing failure restores an existing service.
@@ -15,7 +15,7 @@ This downloads the runner without a global installation, discovers coding agents
 Windows uses a foreground connection because background services are not supported there. To choose a terminal connection explicitly, append `--foreground` and keep that terminal open. An existing terminal runner must be stopped with Ctrl+C first; setup will not kill it. Use the following command to stop/remove a background service while keeping its saved setup:
 
 ```sh
-npx --yes @harness-control/runner@0.8.2 service uninstall https://your-app.example/hcp/runner
+npx --yes @harness-control/runner@0.9.0 service uninstall https://your-app.example/hcp/runner
 ```
 
 Node.js itself and coding-agent sign-in are prerequisites, not installed or bypassed by setup. A website cannot install the runner directly; setup still requires this one terminal command.

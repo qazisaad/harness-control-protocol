@@ -5,7 +5,7 @@ import {codexRequestIdentity} from "./codex-request-identity.js";
 import {CodexRpc, type RpcRequestContext} from "./codex-rpc.js";
 import {CodexOwnedWork} from "./codex-work.js";
 import {NativeMcpBridge} from "./native-mcp.js";
-import {codexApproval} from "./codex-approvals.js";
+import {codexApproval, codexPermissionsApproval} from "./codex-approvals.js";
 
 const binding = z.object({threadId: z.string().min(1).max(512), turnId: z.string().min(1).max(512)});
 type Owner = {thread: string; turn: string; interactions: NativeInteractions; bridge: NativeMcpBridge};
@@ -63,12 +63,7 @@ export class CodexWorkCallbacks {
       throw new HarnessAdapterError("native_work_request_binding", "The native child callback changed execution identity.");
     if (method === "item/tool/call") return owner.bridge.call(params, native, signal);
     if (method === "item/tool/requestUserInput") return owner.interactions.questions(params, signal, codexRequestIdentity(params, context));
-    if (method === "item/permissions/requestApproval") {
-      const request = binding.extend({itemId: z.string(), permissions: z.record(z.string(), z.json())}).passthrough().parse(params);
-      const answer = await owner.interactions.approval({...request, additionalPermissions: request.permissions,
-        availableDecisions: ["accept", "decline", "cancel"]}, "permissions", signal, codexRequestIdentity(params, context));
-      return {permissions: answer.decision === "accept" ? request.permissions : {}, scope: "turn"};
-    }
+    if (method === "item/permissions/requestApproval") return codexPermissionsApproval(owner.interactions, params, signal, true, context);
     return codexApproval(owner.interactions, params, method === "item/fileChange/requestApproval" ? "file_change" : "command", signal, true, context);
   }
   close(): void {

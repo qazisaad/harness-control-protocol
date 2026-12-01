@@ -19,9 +19,12 @@ export async function respondOpenCodeInteraction(event:{type:string;properties:R
   if(event.type==="permission.asked") {
     const permission=z.string().parse(event.properties.permission);
     const type=permission==="bash"?"command":permission==="read"?"file_read":permission==="edit"?"file_change":"other";
-    const remembered=input.sessionPermissions&&z.array(z.string().min(1).max(4096)).min(1).max(128).safeParse(event.properties.always).success;
+    const always=z.array(z.string().min(1).max(4096)).min(1).max(128).safeParse(event.properties.always);
+    const remembered=input.sessionPermissions&&always.success;
+    // OpenCode's "always" reply remembers the request's own patterns for this native session.
     const result=await input.owner.approval({...event.properties,...binding,
-      availableDecisions:["accept",...(remembered?["accept_for_session"]:[]),"decline"]},type,input.signal,nativeRequest);
+      availableDecisions:["accept",...(remembered?["accept_for_session"]:[]),"decline"]},type,input.signal,nativeRequest,
+      remembered&&always.success?{decisionLabels:{accept_for_session:`Allow ${always.data.map(pattern=>`\`${pattern}\``).join(", ")} for this session`}}:{});
     path=`/permission/${encodeURIComponent(requestId)}/reply`;
     body={reply:result.decision==="accept_for_session"?"always":result.decision==="accept"?"once":"reject"};
   } else if(event.type==="question.asked") {

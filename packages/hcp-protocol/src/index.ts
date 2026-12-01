@@ -12,6 +12,7 @@ export * from "./tool-selection.js";
 import {harnessPermissionRulesCapabilitiesSchema} from "./permission-rules.js";
 export * from "./permission-rules.js";
 import {harnessApprovalOptionsSchema, type HarnessApprovalOptions} from "./approval-options.js";
+import {harnessApprovalDecisionLabelsSchema, harnessApprovalDecisionSchema, HARNESS_APPROVAL_DECISIONS, HARNESS_REJECTION_DECISIONS, type HarnessApprovalDecision} from "./native-review.js";
 export * from "./approval-options.js";
 import {harnessNativePolicyControlAuthoritySchema, nativePolicySelectionKey, type HarnessNativePolicyControlAuthority} from "./policy-control.js";
 export * from "./policy-control.js";
@@ -672,7 +673,7 @@ export type HcpApprovalResponsePayload = {
   session_id: string;
   turn_id: string;
   action_hash: string;
-  decision: "accept" | "accept_for_session" | "decline" | "cancel";
+  decision: HarnessApprovalDecision;
   actor_id: string;
   feedback?: string;
 };
@@ -1766,14 +1767,14 @@ export const hcpSessionStopPayloadSchema = z
   .strict();
 
 const rejectionFeedbackContract = {allOf: [{if: {required: ["feedback"]},
-  then: {properties: {decision: {enum: ["decline", "cancel"]}}}}]};
-function refineRejectionFeedback(value: {decision: string; feedback?: string | undefined}, context: z.RefinementCtx): void {
-  if (value.feedback !== undefined && !["decline", "cancel"].includes(value.decision))
+  then: {properties: {decision: {enum: [...HARNESS_REJECTION_DECISIONS]}}}}]};
+function refineRejectionFeedback(value: {decision: HarnessApprovalDecision; feedback?: string | undefined}, context: z.RefinementCtx): void {
+  if (value.feedback !== undefined && !HARNESS_REJECTION_DECISIONS.includes(value.decision))
     context.addIssue({code: "custom", path: ["feedback"], message: "Feedback requires a rejection decision."});
 }
 export const hcpApprovalResponsePayloadSchema = z.object({
   request_id: nonEmptyStringSchema, session_id: nonEmptyStringSchema, turn_id: nonEmptyStringSchema,
-  action_hash: nonEmptyStringSchema, decision: z.enum(["accept", "accept_for_session", "decline", "cancel"]),
+  action_hash: nonEmptyStringSchema, decision: harnessApprovalDecisionSchema,
   actor_id: nonEmptyStringSchema, feedback: z.string().min(1).max(8192).optional(),
 }).strict().superRefine(refineRejectionFeedback).meta(rejectionFeedbackContract);
 
@@ -2921,7 +2922,8 @@ export const harnessApprovalRequestedEventDataSchema = z
     action: z.unknown(),
     action_hash: nonEmptyStringSchema,
     rejection_feedback_supported: z.literal(true).optional(),
-    allowed_decisions: z.array(z.enum(["accept", "accept_for_session", "decline", "cancel"])).min(1),
+    allowed_decisions: z.array(harnessApprovalDecisionSchema).min(1),
+    decision_labels: harnessApprovalDecisionLabelsSchema.optional(),
     expires_at: timestampSchema,
     display: z
       .object({
@@ -2930,7 +2932,12 @@ export const harnessApprovalRequestedEventDataSchema = z
       })
       .strict(),
   })
-  .strict();
+  .strict()
+  // A label describes an offered decision only.
+  .refine(value => Object.keys(value.decision_labels ?? {}).every(decision => value.allowed_decisions.includes(decision as HarnessApprovalDecision)),
+    {path: ["decision_labels"], message: "Decision labels must name allowed decisions."})
+  .meta({allOf: HARNESS_APPROVAL_DECISIONS.map(decision => ({if: {required: ["decision_labels"], properties: {decision_labels: {required: [decision]}}},
+    then: {properties: {allowed_decisions: {contains: {const: decision}}}}}))});
 
 export const harnessApprovalResolvedEventDataSchema = z
   .object({
@@ -2940,7 +2947,7 @@ export const harnessApprovalResolvedEventDataSchema = z
     session_id: nonEmptyStringSchema,
     turn_id: nonEmptyStringSchema,
     action_hash: nonEmptyStringSchema,
-    decision: z.enum(["accept", "accept_for_session", "decline", "cancel"]),
+    decision: harnessApprovalDecisionSchema,
     actor_id: nonEmptyStringSchema,
     feedback: z.string().min(1).max(8192).optional(),
     resolved_at: timestampSchema.optional(),
