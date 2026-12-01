@@ -1,4 +1,4 @@
-# Release 0.9.0
+# Release 0.8.1
 
 Adds `hcp-runner setup <control-plane-url>`: one app-pinned command discovers coding agents, reuses saved setup, opens browser approval, updates the managed runtime, and starts a verified background service on macOS/Linux. Windows remains in the terminal; `--foreground` chooses terminal mode explicitly. Node.js 22+ remains required.
 

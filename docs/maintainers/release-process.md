@@ -64,7 +64,7 @@ Examples of breaking changes:
 - Changing MCP attachment transport policy.
 - Changing runner/provider adapter command semantics.
 
-Patch releases should be limited to bug fixes, docs corrections, dependency security fixes, and compatibility-preserving hardening.
+During prelaunch, patch releases cover bug fixes, small backwards-compatible improvements, docs corrections, dependency security fixes, and compatibility-preserving hardening. Reserve minor releases for substantial features or compatibility changes; choose 1.0 explicitly when the public contract is ready, not because a numeric threshold was reached.
 
 ## Generated Files
 
