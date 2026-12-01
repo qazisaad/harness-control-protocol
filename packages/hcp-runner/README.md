@@ -3,14 +3,14 @@
 Local runner for Harness Control Protocol, with Codex, Claude Code, OpenCode, and mock adapters. Requires Node.js 22+ and an HCP-compatible application/control plane. Install and authenticate the coding agents you intend to use locally.
 
 ```sh
-npx --yes @harness-control/runner@0.9.0 setup https://your-app.example/hcp/runner
+npx --yes @harness-control/runner@0.8.1 setup https://your-app.example/hcp/runner
 ```
 
 Approve this computer in the browser that opens, then choose coding agents and add existing project folders in your app. Your saved pairing, agents and folders are reused on later setup runs.
 
 The `setup` command installs or updates the app-pinned runner and starts a background service on macOS/Linux after browser approval. Windows stays in the terminal; `setup <url> --foreground` explicitly chooses that mode anywhere. Node.js 22+ is required.
 
-For other commands below, use `npx --yes @harness-control/runner@0.9.0` in place of `hcp-runner` if it is not installed globally.
+For other commands below, use `npx --yes @harness-control/runner@0.8.1` in place of `hcp-runner` if it is not installed globally.
 
 For the lower-level `connect` flow, to keep HCP running without a terminal, press Ctrl+C once it is connected, then run `hcp-runner service install <url>`. It registers a per-user background service (macOS LaunchAgent or Linux systemd user unit) that starts at login, restarts after a crash and logs to `~/.hcp-runner/logs/`. `hcp-runner service status|uninstall <url>` checks or removes it, and `hcp-runner update` installs a new runner version beside the current one, switches only after the service reconnects, and rolls back otherwise. While agents work, the runner keeps the computer from idle sleep. See [background service](https://github.com/qazisaad/harness-control-protocol/blob/main/docs/background-service.md).
 
