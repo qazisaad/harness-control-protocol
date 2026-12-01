@@ -72,7 +72,7 @@ Full interactive parity also requires native ownership and interaction contracts
 
 Committed event subscriptions preserve FIFO order, including reentrant publication. A synchronous publication flush admits at most 128 events; an observer that exceeds this limit is detached through its error handler. Later publications remain usable. Counting the whole flush, rather than only the pending queue, prevents a one-event-at-a-time observer from monopolizing the runner indefinitely.
 
-Native approvals and questions expire after at most five minutes. A matching combined startup turn also respects its original `not_after` deadline. Follow-up turns have their own interaction lifetime and do not inherit the earlier startup deadline.
+Native approvals and questions wait up to seven days for a person, as they would in a native client. A start's `not_after` limits only when its first turn may begin, not how long a person may take to answer. The consumer owns its execution deadlines and cancels the turn when one passes.
 
 ### Native work ownership
 

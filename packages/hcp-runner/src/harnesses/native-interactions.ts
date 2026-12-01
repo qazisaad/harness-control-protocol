@@ -20,6 +20,9 @@ const questionSchema = bindingSchema.extend({questions: z.array(z.object({
   options: z.array(z.object({label: z.string(), description: z.string()})).nullish(),
 })).min(1).max(16)});
 
+/** How long a native approval or question waits for a person before it expires. */
+export const NATIVE_INTERACTION_MAX_WAIT_MS = 7 * 24 * 60 * 60_000;
+
 /** Owns native requests only; an MCP decision cannot resolve one of these requests. */
 export class NativeInteractions {
   #pending: Approval | Question | undefined;
@@ -60,10 +63,12 @@ export class NativeInteractions {
     return result;
   }
 
+  // A person may answer long after the agent asked, as in a native client. The consumer owns its
+  // own execution deadlines and cancels the turn when one passes; this bound only keeps an
+  // abandoned request from holding the provider turn forever. A start's `not_after` limits when
+  // the turn may begin, not how long a person may take to answer it.
   #expires(): number {
-    const first = this.start.first_turn;
-    const deadline = first && first.turn_id === this.turn.turn_id ? Date.parse(first.not_after) : Infinity;
-    return Math.min(Date.now() + 5 * 60_000, Number.isFinite(deadline) ? deadline : Infinity);
+    return Date.now() + NATIVE_INTERACTION_MAX_WAIT_MS;
   }
   #origin(): {turn_id: string; native_work_id?: string} | {request_scope: "session"} {
     return this.turn.turn_id ? {turn_id: this.turn.turn_id, ...(this.nativeWorkId ? {native_work_id: this.nativeWorkId} : {})} : {request_scope: "session"};
