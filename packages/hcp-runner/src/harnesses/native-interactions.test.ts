@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import Ajv2020 from "ajv/dist/2020.js";
 import { test } from "node:test";
 import type { HcpSessionStartPayload, HcpApprovalResponsePayload, HcpInputResponsePayload } from "@harness-control/protocol";
-import { NativeInteractions } from "./native-interactions.js";
+import { NATIVE_INTERACTION_MAX_WAIT_MS, NativeInteractions } from "./native-interactions.js";
 import type { HarnessAdapterEvent } from "./adapters/types.js";
 
 const start: HcpSessionStartPayload = {session_id: "session", workspace_id: "workspace", provider_instance_id: "codex",
@@ -42,29 +42,21 @@ for (const requestType of ["command", "file_change"] as const) {
   });
 }
 
-for (const kind of ["approval", "question"] as const) test(`follow-up ${kind} does not inherit an earlier first-turn deadline`, async () => {
-  const f = fixture({...start, first_turn: {turn_id: "initial", input: "first", not_after: "1970-01-01T00:00:00.000Z"}}, "follow-up");
-  try {
-    const pending = kind === "approval" ? f.owner.approval(binding, "command", f.signal.signal)
-      : f.owner.questions({...binding, questions: [{id: "q", header: "Choice", question: "Pick", options: [{label: "A", description: "First"}]}]}, f.signal.signal);
-    await f.ready;
-    assert.ok(Date.parse(f.events[0]!.data.expires_at as string) > Date.now());
-    if (kind === "approval") f.owner.respondApproval(f.approval());
-    else f.owner.respondInput(f.input({answers: {q: {answers: ["A"]}}}));
-    await pending;
-  } finally {f.owner.close();}
-});
-
-test("the original turn still honors its own deadline, including the Unix epoch", async () => {
-  const f = fixture({...start, first_turn: {turn_id: "turn", input: "first", not_after: "1970-01-01T00:00:00.000Z"}});
-  try {
-    const pending = f.owner.approval(binding, "command", f.signal.signal);
-    await f.ready;
-    assert.equal(Date.parse(f.events[0]!.data.expires_at as string), 0);
-    assert.throws(() => f.owner.respondApproval(f.approval()), /stale, invalid/);
-    await assert.rejects(pending, /expired/);
-  } finally {f.owner.close();}
-});
+for (const [kind, turnId] of [["approval", "turn"], ["question", "turn"], ["approval", "follow-up"]] as const)
+  test(`${turnId} ${kind} waits for a person past the start deadline`, async () => {
+    const f = fixture({...start, first_turn: {turn_id: "turn", input: "first", not_after: "1970-01-01T00:00:00.000Z"}}, turnId);
+    try {
+      const before = Date.now();
+      const pending = kind === "approval" ? f.owner.approval(binding, "command", f.signal.signal)
+        : f.owner.questions({...binding, questions: [{id: "q", header: "Choice", question: "Pick", options: [{label: "A", description: "First"}]}]}, f.signal.signal);
+      await f.ready;
+      const expires = Date.parse(f.events[0]!.data.expires_at as string);
+      assert.ok(expires >= before + NATIVE_INTERACTION_MAX_WAIT_MS && expires <= Date.now() + NATIVE_INTERACTION_MAX_WAIT_MS);
+      if (kind === "approval") f.owner.respondApproval(f.approval());
+      else f.owner.respondInput(f.input({answers: {q: {answers: ["A"]}}}));
+      await pending;
+    } finally {f.owner.close();}
+  });
 
 test("native decisions cannot expand the provider's offered choices", async () => {
   const f = fixture();
