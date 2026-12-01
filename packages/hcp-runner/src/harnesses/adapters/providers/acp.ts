@@ -1,4 +1,4 @@
-import {HCP_VERSION, type HarnessContextUsage, type HarnessExecutionCapabilities, type HarnessExecutionProfileCapabilities, type HarnessModel, type HarnessModelSelection, type HarnessTurnFinalOutput, type HarnessUsageSnapshot} from "@harness-control/protocol";
+import {HCP_VERSION, type HarnessApprovalDecision, type HarnessContextUsage, type HarnessExecutionCapabilities, type HarnessExecutionProfileCapabilities, type HarnessModel, type HarnessModelSelection, type HarnessTurnFinalOutput, type HarnessUsageSnapshot} from "@harness-control/protocol";
 import {z} from "zod";
 import type {ProviderInstanceConfig} from "../../../config/index.js";
 import type {ProviderDriverStatus} from "../../../host/provider-registry.js";
@@ -97,6 +97,8 @@ type AcpUpdate = z.infer<typeof updateNotificationSchema>["update"];
 const permissionRequestSchema = z.object({sessionId: z.string().min(1), toolCall: toolCallSchema,
   options: z.array(z.object({optionId: z.string().min(1), name: z.string(), kind: z.enum(["allow_once", "allow_always", "reject_once", "reject_always"])}).passthrough()).min(1)});
 type AcpPermissionRequest = z.infer<typeof permissionRequestSchema>;
+const ACP_DECISIONS: Record<AcpPermissionRequest["options"][number]["kind"], HarnessApprovalDecision> = {
+  allow_once: "accept", allow_always: "accept_always", reject_once: "decline", reject_always: "decline_always"};
 type AcpPermissionOutcome = {outcome: {outcome: "cancelled"} | {outcome: "selected"; optionId: string}};
 const sessionModelsSchema = z.object({currentModelId: z.string().min(1),
   availableModels: z.array(z.object({modelId: z.string().min(1)}).passthrough())}).passthrough();
@@ -412,24 +414,30 @@ export class AcpHarnessAdapter implements HarnessAdapter {
         }
       },
       permission: async request => {
-        const option = (kind: AcpPermissionRequest["options"][number]["kind"]) => request.options.find(candidate => candidate.kind === kind)?.optionId;
-        const accept = option("allow_once"), decline = option("reject_once");
+        // ACP names every option; its kinds map one-to-one onto HCP decisions.
+        const choices = new Map<HarnessApprovalDecision, {optionId: string; name: string}>();
+        for (const option of request.options) {
+          const decision = ACP_DECISIONS[option.kind];
+          if (!choices.has(decision)) choices.set(decision, {optionId: option.optionId, name: option.name});
+        }
+        const decline = choices.get("decline")?.optionId;
         const kind = request.toolCall.kind ?? toolKinds.get(request.toolCall.toolCallId);
         const params = {threadId: nativeId, turnId, itemId: request.toolCall.toolCallId,
-          availableDecisions: [...(accept ? ["accept"] : []), ...(decline ? ["decline"] : [])],
+          availableDecisions: [...choices.keys()],
           title: request.toolCall.title ?? null, kind: kind ?? null,
           // Bounded so a large edit body cannot exceed the approval action limit.
           raw_input: request.toolCall.rawInput === undefined ? null : retainedContent(request.toolCall.rawInput, input.publishContent),
           options: request.options.map(({optionId, name, kind: optionKind}) => ({option_id: optionId, name, kind: optionKind}))};
-        let decision: string;
+        let decision: HarnessApprovalDecision;
         try {
-          decision = (await interactions.approval(params, approvalType(kind), signal)).decision;
+          decision = (await interactions.approval(params, approvalType(kind), signal, undefined,
+            {decisionLabels: Object.fromEntries([...choices].map(([choice, option]) => [choice, option.name]))})).decision;
         } catch (error: unknown) {
           if (!(error instanceof HarnessAdapterError)) throw error;
           // ACP requires `cancelled` once the prompt is cancelled; an unanswered request is otherwise declined.
           return signal.aborted || !decline ? {outcome: {outcome: "cancelled"}} : {outcome: {outcome: "selected", optionId: decline}};
         }
-        const optionId = decision === "accept" ? accept : decision === "decline" ? decline : undefined;
+        const optionId = choices.get(decision)?.optionId;
         if (!optionId) throw new HarnessAdapterError("native_decisions_unsupported", `Decision '${decision}' has no matching ACP permission option.`);
         return {outcome: {outcome: "selected", optionId}};
       },

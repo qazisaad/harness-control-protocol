@@ -1,0 +1,41 @@
+{
+  "id": "fixture-approval-always-labels",
+  "type": "harness.event",
+  "version": "hcp.v0",
+  "sent_at": "2026-01-01T00:00:00.000Z",
+  "payload": {
+    "session_id": "session-1",
+    "sequence": 1,
+    "created_at": "2026-01-01T00:00:00.000Z",
+    "turn_id": "origin",
+    "event_type": "approval.requested",
+    "data": {
+      "request_id": "request",
+      "session_id": "session-1",
+      "turn_id": "origin",
+      "workspace_id": "workspace",
+      "provider_instance_id": "codex",
+      "driver_kind": "codex",
+      "request_type": "command",
+      "risk_class": "high",
+      "action": "{}",
+      "action_hash": "hash",
+      "allowed_decisions": [
+        "accept",
+        "accept_for_session",
+        "accept_always",
+        "decline",
+        "decline_always",
+        "cancel"
+      ],
+      "decision_labels": {
+        "accept_always": "Always allow commands that start with `npm test`",
+        "decline_always": "Always block network access to example.com"
+      },
+      "expires_at": "2026-01-01T00:05:00.000Z",
+      "display": {
+        "title": "Approve native command"
+      }
+    }
+  }
+}

@@ -112,7 +112,8 @@ for (const [decision, option, status, reply] of [["accept", "allow", "completed"
       await f.manager.startSession(f.start);
       const events = await turn(f, "turn-1", "SCENARIO:tool", event => {
         if (event.event_type !== "approval.requested") return;
-        assert.deepEqual(event.data.allowed_decisions, ["accept", "decline"], "allow_always is never offered");
+        assert.deepEqual(event.data.allowed_decisions, ["accept", "decline"], "ACP's single isolated profile never remembers a decision");
+        assert.deepEqual(Object.keys(event.data.decision_labels as object), ["accept", "decline"], "the agent's own option names describe each decision");
         assert.equal(event.data.request_type, "command");
         void f.manager.respondToMcpReview({request_id: event.data.request_id as string, session_id: "session", turn_id: "turn-1",
           action_hash: event.data.action_hash as string, decision, actor_id: "user"}, () => {});

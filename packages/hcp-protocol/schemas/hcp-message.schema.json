@@ -10975,7 +10975,9 @@
               "enum": [
                 "accept",
                 "accept_for_session",
+                "accept_always",
                 "decline",
+                "decline_always",
                 "cancel"
               ]
             },
@@ -11010,6 +11012,7 @@
                   "decision": {
                     "enum": [
                       "decline",
+                      "decline_always",
                       "cancel"
                     ]
                   }
@@ -36395,9 +36398,30 @@
                     "enum": [
                       "accept",
                       "accept_for_session",
+                      "accept_always",
                       "decline",
+                      "decline_always",
                       "cancel"
                     ]
+                  }
+                },
+                "decision_labels": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string",
+                    "enum": [
+                      "accept",
+                      "accept_for_session",
+                      "accept_always",
+                      "decline",
+                      "decline_always",
+                      "cancel"
+                    ]
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
                   }
                 },
                 "expires_at": {
@@ -36438,6 +36462,146 @@
                 "display"
               ],
               "additionalProperties": false,
+              "allOf": [
+                {
+                  "if": {
+                    "required": [
+                      "decision_labels"
+                    ],
+                    "properties": {
+                      "decision_labels": {
+                        "required": [
+                          "accept"
+                        ]
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "allowed_decisions": {
+                        "contains": {
+                          "const": "accept"
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "required": [
+                      "decision_labels"
+                    ],
+                    "properties": {
+                      "decision_labels": {
+                        "required": [
+                          "accept_for_session"
+                        ]
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "allowed_decisions": {
+                        "contains": {
+                          "const": "accept_for_session"
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "required": [
+                      "decision_labels"
+                    ],
+                    "properties": {
+                      "decision_labels": {
+                        "required": [
+                          "accept_always"
+                        ]
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "allowed_decisions": {
+                        "contains": {
+                          "const": "accept_always"
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "required": [
+                      "decision_labels"
+                    ],
+                    "properties": {
+                      "decision_labels": {
+                        "required": [
+                          "decline"
+                        ]
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "allowed_decisions": {
+                        "contains": {
+                          "const": "decline"
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "required": [
+                      "decision_labels"
+                    ],
+                    "properties": {
+                      "decision_labels": {
+                        "required": [
+                          "decline_always"
+                        ]
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "allowed_decisions": {
+                        "contains": {
+                          "const": "decline_always"
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "required": [
+                      "decision_labels"
+                    ],
+                    "properties": {
+                      "decision_labels": {
+                        "required": [
+                          "cancel"
+                        ]
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "allowed_decisions": {
+                        "contains": {
+                          "const": "cancel"
+                        }
+                      }
+                    }
+                  }
+                }
+              ],
               "$id": "https://schemas.harness-control.local/hcp.v0/events/approval.requested.schema.json"
             },
             "raw": {
@@ -36701,7 +36865,9 @@
                   "enum": [
                     "accept",
                     "accept_for_session",
+                    "accept_always",
                     "decline",
+                    "decline_always",
                     "cancel"
                   ]
                 },
@@ -36741,6 +36907,7 @@
                       "decision": {
                         "enum": [
                           "decline",
+                          "decline_always",
                           "cancel"
                         ]
                       }

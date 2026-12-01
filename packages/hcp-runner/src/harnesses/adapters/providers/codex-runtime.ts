@@ -25,7 +25,7 @@ import { NativeMcpBridge } from "./native-mcp.js";
 import { recordMcpContinuation } from "./mcp-continuation.js";
 import { NativeInteractions } from "../../native-interactions.js";
 import {codexReasoningSummarySchema, updateCodexRootSettings, type CodexSettingsReadback} from "./codex-settings.js";
-import {codexApproval} from "./codex-approvals.js";
+import {codexApproval, codexPermissionsApproval} from "./codex-approvals.js";
 import type {CodexOwnedWork} from "./codex-work.js";
 import type {CodexWorkCallbacks} from "./codex-work-callbacks.js";
 import {retainedContent, retainedFinalText, textChunks} from "./content-projection.js";
@@ -201,14 +201,8 @@ async function executeCodexTurn(input: Parameters<NativeTurn>[0], signal: AbortS
     };
     setTurnRequestHandler("item/commandExecution/requestApproval", (params, requestSignal, context) => codexApproval(interactions!, params, "command", requestSignal, !!lease, context));
     setTurnRequestHandler("item/fileChange/requestApproval", (params, requestSignal, context) => codexApproval(interactions!, params, "file_change", requestSignal, !!lease, context));
-    setTurnRequestHandler("item/permissions/requestApproval", async (params, requestSignal, context) => {
-      const request = z.object({threadId: z.string(), turnId: z.string(), itemId: z.string(),
-        permissions: z.record(z.string(), z.json())}).passthrough().parse(params);
-      // This isolated profile never offers session grants or a grant that broadens restricted containment.
-      const response = await interactions!.approval({...request, additionalPermissions: request.permissions,
-        availableDecisions: ["accept", "decline", "cancel"]}, "permissions", requestSignal, codexRequestIdentity(params, context));
-      return {permissions: response.decision === "accept" ? request.permissions : {}, scope: "turn"};
-    });
+    setTurnRequestHandler("item/permissions/requestApproval", (params, requestSignal, context) =>
+      codexPermissionsApproval(interactions!, params, requestSignal, !!lease, context));
     setTurnRequestHandler("item/tool/requestUserInput", (params, requestSignal, context) => interactions!.questions(params, requestSignal, codexRequestIdentity(params, context)));
     setTurnRequestHandler("item/tool/call", async (params, requestSignal) => {
       if (!nativeTurnId) throw new HarnessAdapterError("codex_turn_missing", "Native tool calls require an active turn.");
