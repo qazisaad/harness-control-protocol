@@ -42,11 +42,10 @@ function normalizedApprovalDisplayDetails(action: unknown): Record<string, unkno
 
 /** Owns native requests only; an MCP decision cannot resolve one of these requests. */
 export class NativeInteractions {
-  #pending: Approval | Question | undefined;
+  readonly #pending = new Map<string, Approval | Question>();
   #closed = false;
   #count = 0;
   #outstanding = 0;
-  #queue: Promise<unknown> = Promise.resolve();
   readonly #resolved = new Map<string, string>();
   constructor(readonly start: HcpSessionStartPayload, readonly turn: HcpTurnSendPayload | {session_id: string; request_scope: "session"; turn_id?: never},
     readonly native: {threadId: string; turnId: () => string | undefined}, readonly emit: (event: HarnessAdapterEvent) => void,
@@ -72,12 +71,16 @@ export class NativeInteractions {
     return identity;
   }
 
-  #serialize<T>(operation: () => Promise<T>): Promise<T> {
+  #track<T>(operation: () => Promise<T>): Promise<T> {
     if (this.turn.turn_id ? ++this.#count > 128 : this.#outstanding >= 128) throw new HarnessAdapterError("native_request_limit", "Native owner exceeded its bounded interaction limit.");
     this.#outstanding++;
-    const result = this.#queue.then(operation).finally(() => {this.#outstanding--;});
-    this.#queue = result.then(() => undefined, () => undefined);
-    return result;
+    return (async () => {
+      try {
+        return await operation();
+      } finally {
+        this.#outstanding--;
+      }
+    })();
   }
 
   // A person may answer long after the agent asked, as in a native client. The consumer owns its
@@ -95,17 +98,26 @@ export class NativeInteractions {
     publish: () => void): Promise<T> {
     signal.throwIfAborted();
     return new Promise<T>((resolve, reject) => {
-      const finish = (value: T): void => { cleanup(); resolve(value); };
+      let settled = false;
+      const finish = (value: T): void => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(value);
+      };
       const fail = (error: Error): void => {
+        if (settled) return;
+        settled = true;
         try {this.emit({event_type: "native.request.lost", ...(this.turn.turn_id ? {turn_id: this.turn.turn_id} : {}), data: {request_id: pending.id, session_id: this.start.session_id,
           ...this.#origin(), ...(pending.nativeRequest ? {native_request: pending.nativeRequest} : {}), request_kind: pending.kind, reason: error instanceof HarnessAdapterError && error.code === "native_request_expired" ? "expired"
             : error instanceof HarnessAdapterError && error.code === "native_request_closed" ? "owner_closed" : "interrupted", lost_at: new Date().toISOString()}});} catch { /* An unavailable journal cannot resurrect a callback. */ }
-        cleanup(); reject(error);
+        cleanup();
+        reject(error);
       };
       const abort = (): void => fail(new HarnessAdapterError("native_request_lost", "Native request was interrupted or its provider process exited."));
       const timer = setTimeout(() => fail(new HarnessAdapterError("native_request_expired", "Native interaction expired without a decision.")), Math.max(0, pending.expires - Date.now()));
-      const cleanup = (): void => { clearTimeout(timer); signal.removeEventListener("abort", abort); this.#pending = undefined; };
-      this.#pending = {...pending, settle: finish, reject: fail} as Approval | Question;
+      const cleanup = (): void => { clearTimeout(timer); signal.removeEventListener("abort", abort); this.#pending.delete(pending.id); };
+      this.#pending.set(pending.id, {...pending, settle: finish, reject: fail} as Approval | Question);
       signal.addEventListener("abort", abort, {once: true});
       try { publish(); } catch (error) { fail(error instanceof Error ? error : new Error("Cannot publish native interaction")); }
     });
@@ -119,7 +131,7 @@ export class NativeInteractions {
     options: {rejectionFeedback?: boolean; decisionLabels?: HarnessApprovalDecisionLabels} = {}): Promise<ApprovalReply> {
     const rejectionFeedback = options.rejectionFeedback === true;
     if (!this.turn.turn_id) throw new HarnessAdapterError("native_request_scope", "Native approvals require an admitted turn origin.");
-    return this.#serialize(async () => {
+    return this.#track(async () => {
       const binding = this.#bind(params);
       const identity = this.#requestIdentity(nativeRequest);
       const action = JSON.stringify({kind: "native_operation", operation: requestType, details: z.record(z.string(), z.json()).parse(params)});
@@ -164,7 +176,7 @@ export class NativeInteractions {
 
   questions(params: unknown, signal: AbortSignal, nativeRequest?: HarnessNativeRequestIdentity): Promise<unknown> {
     if (!this.turn.turn_id) throw new HarnessAdapterError("native_request_scope", "Native tool questions require an admitted turn origin.");
-    return this.#serialize(async () => {
+    return this.#track(async () => {
       this.#bind(params);
       const identity = this.#requestIdentity(nativeRequest);
       const {questions} = questionSchema.parse(params);
@@ -197,11 +209,11 @@ export class NativeInteractions {
     });
   }
 
-  owns(requestId: string): boolean { return this.#pending?.id === requestId || this.#resolved.has(requestId); }
+  owns(requestId: string): boolean { return this.#pending.has(requestId) || this.#resolved.has(requestId); }
   get outstanding(): boolean {return this.#outstanding > 0;}
 
   form(params: unknown, prompt: string, requestedSchema: unknown, signal: AbortSignal, nativeRequest?: HarnessNativeRequestIdentity): Promise<unknown | null> {
-    return this.#serialize(async () => {
+    return this.#track(async () => {
       this.#bind(params);
       const identity = this.#requestIdentity(nativeRequest);
       const schema = nativeFormSchema(requestedSchema);
@@ -218,7 +230,7 @@ export class NativeInteractions {
     this.#responseBinding(response);
     const fingerprint = JSON.stringify(response);
     if (this.#resolved.get(response.request_id) === fingerprint) return;
-    const request = this.#pending;
+    const request = this.#pending.get(response.request_id);
     if (!request || request.kind !== "approval" || request.id !== response.request_id || request.actionHash !== response.action_hash
         || !request.allowed.includes(response.decision) || request.expires <= Date.now())
       throw new HarnessAdapterError("native_response_binding", "Native approval response is stale, invalid, or targets another request.");
@@ -234,7 +246,7 @@ export class NativeInteractions {
     this.#responseBinding(response);
     const fingerprint = JSON.stringify(response);
     if (this.#resolved.get(response.request_id) === fingerprint) return;
-    const request = this.#pending;
+    const request = this.#pending.get(response.request_id);
     if (!request || request.kind !== "input" || request.id !== response.request_id || request.expires <= Date.now())
       throw new HarnessAdapterError("native_response_binding", "Native question response is stale or targets another request.");
     const value = response.cancelled ? request.cancelledValue === null ? null : {answers: {}} : request.schema.parse(response.value);
@@ -257,6 +269,8 @@ export class NativeInteractions {
 
   close(): void {
     this.#closed = true;
-    this.#pending?.reject(new HarnessAdapterError("native_request_closed", "Native turn ended before the interaction completed."));
+    for (const pending of [...this.#pending.values()]) {
+      pending.reject(new HarnessAdapterError("native_request_closed", "Native turn ended before the interaction completed."));
+    }
   }
 }

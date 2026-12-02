@@ -234,3 +234,50 @@ test("free native question answers use the JSON Schema Unicode length boundary",
     } finally {f.owner.close();}
   }
 });
+
+test("concurrent native approvals publish immediately and resolve independently in any order", async () => {
+  const f = fixture();
+  try {
+    const p1 = f.owner.approval({...binding, itemId: "item-1", command: "sed -n '1,10p' README.md"}, "command", f.signal.signal);
+    const p2 = f.owner.approval({...binding, itemId: "item-2", command: "cat package.json"}, "command", f.signal.signal);
+    const p3 = f.owner.approval({...binding, itemId: "item-3", command: "ls -la"}, "command", f.signal.signal);
+    await new Promise(resolve => setImmediate(resolve));
+    const requested = f.events.filter(event => event.event_type === "approval.requested");
+    assert.equal(requested.length, 3);
+    const ids = requested.map(event => event.data.request_id as string);
+    assert.equal(new Set(ids).size, 3);
+    for (const id of ids) assert.equal(f.owner.owns(id), true);
+    assert.equal(f.owner.outstanding, true);
+
+    const replyFor = (index: number, decision: HcpApprovalResponsePayload["decision"]): HcpApprovalResponsePayload => ({
+      session_id: "session", turn_id: "turn", request_id: requested[index]!.data.request_id as string,
+      actor_id: "actor", action_hash: requested[index]!.data.action_hash as string, decision,
+    });
+
+    // Resolve out of order: #2 decline, #3 accept, #1 accept.
+    f.owner.respondApproval(replyFor(1, "decline"));
+    assert.deepEqual(await p2, {decision: "decline"});
+    assert.equal(f.owner.outstanding, true);
+
+    f.owner.respondApproval(replyFor(2, "accept"));
+    assert.deepEqual(await p3, {decision: "accept"});
+
+    f.owner.respondApproval(replyFor(0, "accept"));
+    assert.deepEqual(await p1, {decision: "accept"});
+    assert.equal(f.owner.outstanding, false);
+    assert.equal(f.events.filter(event => event.event_type === "approval.resolved").length, 3);
+  } finally {f.owner.close();}
+});
+
+test("close rejects all concurrent pending native requests", async () => {
+  const f = fixture();
+  const p1 = f.owner.approval({...binding, itemId: "item-1", command: "echo 1"}, "command", f.signal.signal);
+  const p2 = f.owner.approval({...binding, itemId: "item-2", command: "echo 2"}, "command", f.signal.signal);
+  const r1 = assert.rejects(p1, /turn ended/);
+  const r2 = assert.rejects(p2, /turn ended/);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.events.filter(event => event.event_type === "approval.requested").length, 2);
+  f.owner.close();
+  await Promise.all([r1, r2]);
+  assert.equal(f.events.filter(event => event.event_type === "native.request.lost").length, 2);
+});
