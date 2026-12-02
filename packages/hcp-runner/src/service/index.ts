@@ -1,4 +1,4 @@
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { loadRunnerConfig } from "../config/index.js";
@@ -63,6 +63,24 @@ async function awaitReady(context: RunnerServiceContext, service: ConnectionServ
   }
 }
 
+/**
+ * Writes the connection's canonical definition, which starts the runtime through the `current` link.
+ * Returns whether the file changed, because the OS keeps running a changed definition until it is reloaded.
+ */
+async function writeDefinition(context: RunnerServiceContext, service: ConnectionService, configPath: string): Promise<boolean> {
+  const definitionPath = context.manager.definitionPath(service.name);
+  const definition = context.manager.render({ name: service.name, nodePath: context.nodePath, entryPath: runtimeOf(context).currentEntry,
+    configPath, logPath: service.logPath, workingDirectory: context.home, path: context.path });
+  const existing = await readFile(definitionPath, "utf8").catch((error: unknown) => {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (existing === definition) return false;
+  await mkdir(dirname(definitionPath), { recursive: true });
+  await writeFile(definitionPath, definition, { mode: 0o644 });
+  return true;
+}
+
 function describeState(state: ServiceState): string {
   return state.kind === "running" ? `running, pid ${state.pid}` : state.kind === "stopped" ? "stopped" : "not loaded";
 }
@@ -97,10 +115,8 @@ export async function installService(context: RunnerServiceContext, controlPlane
   if (await runtime.current() === undefined) await runtime.switchTo(version);
 
   const definitionPath = manager.definitionPath(service.name);
-  await mkdir(dirname(definitionPath), { recursive: true });
   await mkdir(dirname(service.logPath), { recursive: true, mode: 0o700 });
-  await writeFile(definitionPath, manager.render({ name: service.name, nodePath: context.nodePath, entryPath: runtime.currentEntry,
-    configPath, logPath: service.logPath, workingDirectory: context.home, path: context.path }), { mode: 0o644 });
+  await writeDefinition(context, service, configPath);
   const since = Date.now();
   await manager.load(service.name);
   const ready = await awaitReady(context, service, version, since);
@@ -189,12 +205,25 @@ export async function updateRunner(context: RunnerServiceContext, requestedVersi
   context.log(`Installing HCP ${target} beside ${previous} …`);
   await runtime.ensure(target);
   const services = (await context.manager.installedConnectionKeys()).map(key => serviceFor(context, join(context.home, ".hcp-runner", "connections", key)));
+  // The update owns what its services start. A definition that names another runtime (for example a
+  // hand-installed folder) would ignore the `current` switch and fail the health check on both sides,
+  // so restore the canonical definition first and reload it once instead of restarting the stale one.
+  const reload = new Set<string>();
+  for (const service of services) {
+    const configPath = await savedConfigPath(service.directory);
+    if (configPath && await writeDefinition(context, service, configPath)) reload.add(service.name);
+  }
 
   type Outcome = { ok: true } | { ok: false; reason: string };
   const restartAll = async (version: string): Promise<string[]> => {
     const since = Date.now();
     const outcomes = await Promise.all(services.map(async (service): Promise<Outcome> => {
-      try { await context.manager.restart(service.name); }
+      try {
+        if (reload.delete(service.name)) {
+          await stopService(context, service);
+          await context.manager.load(service.name);
+        } else await context.manager.restart(service.name);
+      }
       catch (error: unknown) {
         if (!(error instanceof ServiceCommandError)) throw error;
         return { ok: false, reason: error.message };

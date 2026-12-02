@@ -94,8 +94,11 @@ async function fixture(options: { healthy: string[]; paired?: boolean }) {
   const loaded = new Set<string>();
   const installs: string[] = [];
   const runtimeRoot = join(home, ".hcp-runner", "runtime");
+  // Like launchd, start what the loaded definition names; `current` resolves through its link.
+  const definitions = new Map<string, string>();
   const start = async (name: string) => {
-    const version = await readlink(join(runtimeRoot, "current"));
+    const folder = /runtime\/([^/]+)\/node_modules/.exec(definitions.get(name)!)![1]!;
+    const version = folder === "current" ? await readlink(join(runtimeRoot, "current")) : folder;
     const key = name.split(".").at(-1)!;
     if (options.healthy.includes(version)) await writeRunnerReady(join(home, ".hcp-runner", "connections", key), version, process.pid);
   };
@@ -107,7 +110,7 @@ async function fixture(options: { healthy: string[]; paired?: boolean }) {
     }
     const name = args.at(-1)!.split("/").at(-1)!.replace(/\.plist$/, "");
     if (args[0] === "print") return loaded.has(name) ? { code: 0, stdout: "\tstate = running\n\tpid = 99\n", stderr: "" } : { code: 113, stdout: "", stderr: "Could not find service" };
-    if (args[0] === "bootstrap") { loaded.add(name); await start(name); }
+    if (args[0] === "bootstrap") { loaded.add(name); definitions.set(name, await readFile(args[2]!, "utf8")); await start(name); }
     if (args[0] === "bootout") loaded.delete(name);
     if (args[0] === "kickstart") await start(name);
     if (command === "npm") return { code: 0, stdout: "0.7.0\n", stderr: "" };
@@ -246,6 +249,26 @@ describe("background service", () => {
       assert.equal(await readlink(join(f.runtimeRoot, "current")), "0.7.0");
       assert.ok(f.commands.includes(`launchctl kickstart -k gui/501/${f.name}`));
       assert.deepEqual((await readdir(f.runtimeRoot)).sort(), ["0.6.0", "0.7.0", "current"]);
+      assert.match(f.logs.join("\n"), /Updated 1 background service\(s\) to HCP 0\.7\.0/);
+    } finally { await f.cleanup(); }
+  });
+
+  it("repairs a service definition that does not start the managed runtime before the health check", async () => {
+    const f = await fixture({ healthy: ["0.6.0", "0.7.0"] });
+    try {
+      await installService(f.context, URL);
+      // A hand-edited definition pinned to one runtime folder ignores every `current` switch.
+      const managedEntry = join(f.runtimeRoot, "current", "node_modules");
+      const pinned = (await readFile(f.plistPath, "utf8")).replace(managedEntry, join(f.runtimeRoot, "0.6.0", "node_modules"));
+      await writeFile(f.plistPath, pinned);
+      await uninstallService(f.context, URL);
+      await writeFile(f.plistPath, pinned);
+      await f.context.manager.load(f.name);
+
+      await updateRunner(f.context, "0.7.0");
+      assert.equal(await readlink(join(f.runtimeRoot, "current")), "0.7.0");
+      assert.ok((await readFile(f.plistPath, "utf8")).includes(managedEntry));
+      assert.ok(f.loaded.has(f.name));
       assert.match(f.logs.join("\n"), /Updated 1 background service\(s\) to HCP 0\.7\.0/);
     } finally { await f.cleanup(); }
   });
