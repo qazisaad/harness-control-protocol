@@ -87,3 +87,22 @@ test("permission grants can be remembered for the native session",async()=>{
   assert.deepEqual(event.data.allowed_decisions,["accept","accept_for_session","decline","cancel"]);
   assert.deepEqual(await pending,{permissions,scope:"session"});owner.close();
 });
+
+test("review details show what the agent wants to run, without Codex's transport fields", async () => {
+  const events: HarnessAdapterEvent[] = [];
+  const owner = new NativeInteractions({session_id: "session", workspace_id: "workspace", provider_instance_id: "codex", driver_kind: "codex", cwd: process.cwd(),
+    sandbox_mode: "read_only", approval_policy: "ask", continue_session: false, model_selection: {model: "fixture"}, mcp_servers: []},
+    {session_id: "session", turn_id: "root", input: "run"}, {threadId: "native", turnId: () => "turn"}, event => events.push(event));
+  // The fields a Codex 0.172 command approval carries.
+  const pending = codexApproval(owner, {availableDecisions: ["accept", "cancel"], kind: "command", threadId: "native", turnId: "turn", itemId: "exec-1",
+    startedAtMs: 1, environmentId: "local", command: "/bin/zsh -lc \"rg --files\"", cwd: "/repo",
+    commandActions: [{type: "listFiles", command: "rg --files", path: "repo"}], proposedExecpolicyAmendment: ["rg", "--files"]},
+    "command", new AbortController().signal, false, {requestId: "rpc-1"});
+  await new Promise(resolve => setImmediate(resolve));
+  const event = events.find(event => event.event_type === "approval.requested")!;
+  assert.deepEqual(event.data.display_details, {command: "/bin/zsh -lc \"rg --files\"", cwd: "/repo"});
+  owner.respondApproval({session_id: "session", turn_id: "root", request_id: event.data.request_id as string, action_hash: event.data.action_hash as string,
+    actor_id: "user", decision: "cancel"});
+  assert.deepEqual(await pending, {decision: "cancel"});
+  owner.close();
+});

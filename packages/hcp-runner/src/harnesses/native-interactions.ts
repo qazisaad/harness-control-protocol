@@ -24,20 +24,17 @@ const questionSchema = bindingSchema.extend({questions: z.array(z.object({
 export const NATIVE_INTERACTION_MAX_WAIT_MS = 7 * 24 * 60 * 60_000;
 
 const HIDDEN_NATIVE_APPROVAL_FIELDS = new Set([
-  "threadId", "turnId", "itemId", "callId", "approvalId", "startedAtMs",
+  "threadId", "turnId", "itemId", "callId", "approvalId", "startedAtMs", "environmentId", "kind",
+  // Codex's parsed view of `command`, which is shown itself.
+  "commandActions",
   "availableDecisions", "proposedExecpolicyAmendment", "proposedNetworkPolicyAmendments",
   "session_permission_updates", "saved_permission_updates", "options", "reason",
 ]);
 
-function normalizedApprovalDisplayDetails(action: unknown): Record<string, unknown> | undefined {
-  if (!action || typeof action !== "object" || Array.isArray(action)) return undefined;
-  const raw = (action as Record<string, unknown>).details;
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  const filtered: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
-    if (!HIDDEN_NATIVE_APPROVAL_FIELDS.has(key) && value !== undefined) filtered[key] = value;
-  }
-  return Object.keys(filtered).length > 0 ? filtered : undefined;
+/** What the agent wants to do, without provider transport fields; the action hash still binds the full request. */
+function approvalDisplayDetails(details: Record<string, unknown>): Record<string, unknown> | undefined {
+  const shown = Object.fromEntries(Object.entries(details).filter(([key, value]) => !HIDDEN_NATIVE_APPROVAL_FIELDS.has(key) && value !== undefined));
+  return Object.keys(shown).length ? shown : undefined;
 }
 
 /** Owns native requests only; an MCP decision cannot resolve one of these requests. */
@@ -134,7 +131,8 @@ export class NativeInteractions {
     return this.#track(async () => {
       const binding = this.#bind(params);
       const identity = this.#requestIdentity(nativeRequest);
-      const action = JSON.stringify({kind: "native_operation", operation: requestType, details: z.record(z.string(), z.json()).parse(params)});
+      const details = z.record(z.string(), z.json()).parse(params);
+      const action = JSON.stringify({kind: "native_operation", operation: requestType, details});
       nativeReviewActionBytes(action);
       const actionHash = createHash("sha256").update(action).digest("hex");
       const id = `native-${randomUUID()}`;
@@ -158,7 +156,7 @@ export class NativeInteractions {
         .filter(([decision, label]) => allowed.includes(decision as HarnessApprovalDecision) && !!label?.trim())
         .map(([decision, label]) => [decision, label!.trim().slice(0, 512)]));
       if (!allowed.length) throw new HarnessAdapterError("native_decisions_unsupported", "Native provider offered no supported decision.");
-      const displayDetails = normalizedApprovalDisplayDetails(action);
+      const displayDetails = approvalDisplayDetails(details);
       const expires = this.#expires();
       const reply = await this.#wait<ApprovalReply>(signal,
         {kind: "approval", id, actionHash, expires, allowed, ...(rejectionFeedback ? {rejectionFeedback: true} : {}), ...(identity ? {nativeRequest: identity} : {})}, () => this.emit({event_type: "approval.requested", ...(this.turn.turn_id ? {turn_id: this.turn.turn_id} : {}),
