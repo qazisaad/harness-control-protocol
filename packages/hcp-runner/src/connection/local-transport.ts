@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import {
   HCP_MESSAGE_MAX_ENCODED_BYTES,
   HCP_VERSION,
@@ -46,9 +47,13 @@ function toHcpError(error: unknown): HcpError {
  * Connects any `@harness-control/sdk` `HcpHostConnection` directly to a `HarnessSessionManager`
  * in memory while preserving exact HCP protocol validation, sequencing, and event semantics.
  */
+const DEFAULT_RUNNER_VERSION: string = (
+  JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string }
+).version;
+
 export function createLocalHcpConnection(options: LocalHcpTransportOptions): LocalHcpTransport {
   const { config, harnessSessions, sendToHost } = options;
-  const runnerVersion = options.runnerVersion ?? "0.10.0";
+  const runnerVersion = options.runnerVersion ?? DEFAULT_RUNNER_VERSION;
   let accepted = false;
   let closed = false;
   const sentSequences = new Map<string, number>();
