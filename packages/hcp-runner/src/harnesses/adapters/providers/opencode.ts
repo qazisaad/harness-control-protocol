@@ -8,7 +8,7 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import {isDeepStrictEqual} from "node:util";
 import { realpath } from "node:fs/promises";
 import { NativeProcess } from "./native-process.js";
-import { describeProviderReleases, providerSupport } from "../../provider-releases.js";
+import { describeProviderReleases, describeRunnableReleases, providerSupport } from "../../provider-releases.js";
 import {fetchNativeResponse} from "./native-http.js";
 import { NativeTurns } from "./native-turn.js";
 import { NativeInteractions } from "../../native-interactions.js";
@@ -98,7 +98,7 @@ const executionCapabilities: HarnessExecutionCapabilities = {
 function supportedVersion(version: string | undefined): boolean {return providerSupport("opencode", version) !== "unsupported";}
 /** Controlled execution profiles exist only on releases the provider manifest marks `supported`. */
 function controlledVersion(version: string | undefined): boolean {return providerSupport("opencode", version) === "supported";}
-const supportedReleases = describeProviderReleases("opencode", "graceful");
+const supportedReleases = describeRunnableReleases("opencode");
 const controlledReleases = describeProviderReleases("opencode", "supported");
 /** Capabilities a probe publishes for the reported `opencode --version` line; undefined when this adapter does not support that release. */
 export function openCodeExecutionCapabilities(version: string | undefined): HarnessExecutionCapabilities | undefined {

@@ -115,7 +115,6 @@ export const RunnerConfigSchema = z.object({
       .refine(agents => new Set(agents).size === agents.length, "List each agent once."),
   }).strict().optional(),
   provider_instances: z.array(ProviderInstanceConfigSchema).max(32).default([]),
-  version_policy: z.enum(["strict_pinned", "minimum_compatible"]).optional(),
   mcp_stdio_profiles: z.array(McpStdioProfileConfigSchema).default([]),
   local_capabilities: z
     .array(LocalCapabilityConfigSchema)

@@ -8,7 +8,7 @@ import { codexExecutionCapabilities } from "./adapters/providers/codex.js";
 import { nativeExecutionCapabilities } from "./adapters/providers/native-turn.js";
 import { openCodeExecutionCapabilities } from "./adapters/providers/opencode.js";
 import { acpExecutionCapabilities } from "./adapters/providers/acp.js";
-import { PROVIDER_RELEASES, describeProviderReleases, type ProviderRelease, type ProviderReleaseRule } from "./provider-releases.js";
+import { PROVIDER_RELEASES, describeProviderReleases, describeRunnableReleases, type ProviderRelease, type ProviderReleaseRule } from "./provider-releases.js";
 
 /**
  * Renders the provider support matrix in docs/native-providers.md from the same
@@ -39,11 +39,11 @@ function requireCapabilities(name: string, capabilities: HarnessExecutionCapabil
   return capabilities;
 }
 
-/** The first release a manifest rule of this class names: an exact release or a range's lower bound. */
+/** The first release a manifest rule of this class names. */
 function firstRelease(rules: readonly ProviderReleaseRule[], status: ProviderReleaseRule["status"]): string {
   const rule = rules.find(candidate => candidate.status === status);
   if (!rule) throw new Error(`The provider manifest declares no ${status} release.`);
-  return "exact" in rule ? rule.exact[0] : rule.from;
+  return rule.from;
 }
 
 function providerSources(): ProviderCapabilitySource[] {
@@ -67,7 +67,7 @@ function providerSources(): ProviderCapabilitySource[] {
     },
     {
       name: "OpenCode",
-      readyVersions: describeProviderReleases("opencode", "graceful", release => `\`${release}\``),
+      readyVersions: describeRunnableReleases("opencode", release => `\`${release}\``),
       profileVersions: describeProviderReleases("opencode", "supported", release => `\`${release}\``),
       capabilities: requireCapabilities("OpenCode", openCodeExecutionCapabilities(opencode.version)),
       otherVersionCapabilities: requireCapabilities("OpenCode", openCodeExecutionCapabilities(firstRelease(opencode.rules, "graceful"))),

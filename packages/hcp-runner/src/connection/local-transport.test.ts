@@ -7,7 +7,6 @@ import test from "node:test";
 import { createHcpEnvelope, parseJsonHcpMessage, type HcpMessage } from "@harness-control/protocol";
 import { RunnerConfigSchema } from "../config/index.js";
 import { HarnessSessionManager } from "../harnesses/index.js";
-import { providerSupport } from "../harnesses/provider-releases.js";
 import { WebSocketServer } from "ws";
 import { createLocalHcpConnection } from "./local-transport.js";
 import { websocketRunnerDemandSource } from "./runner-demand.js";
@@ -22,7 +21,6 @@ test("createLocalHcpConnection completes handshake, mock turn, and direct worktr
       state_path: join(dir, "state.json"),
       workspaces: [{ id: "ws-1", path: dir }],
       provider_instances: [{ id: "mock-1", driver_kind: "mock", enabled: true }],
-      version_policy: "minimum_compatible",
     });
     const manager = new HarnessSessionManager(config);
     const received: HcpMessage[] = [];
@@ -107,13 +105,4 @@ test("websocketRunnerDemandSource sends non-minting credential_hash header and r
   } finally {
     await new Promise<void>((resolve) => wss.close(() => resolve()));
   }
-});
-
-test("providerSupport respects strict_pinned vs minimum_compatible policy", () => {
-  assert.equal(providerSupport("codex", "codex-cli 0.165.0", "strict_pinned"), "graceful");
-  assert.equal(providerSupport("codex", "codex-cli 0.165.0", "minimum_compatible"), "supported");
-  assert.equal(providerSupport("codex", "codex-cli 0.159.0", "minimum_compatible"), "graceful");
-  assert.equal(providerSupport("opencode", "opencode 1.19.0", "strict_pinned"), "graceful");
-  assert.equal(providerSupport("opencode", "opencode 1.19.0", "minimum_compatible"), "supported");
-  assert.equal(providerSupport("opencode", "opencode 2.0.0", "minimum_compatible"), "unsupported");
 });

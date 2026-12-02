@@ -11,9 +11,9 @@ For adopters choosing a provider and execution profile: what each built-in runne
 
 | Provider | Probe reports ready for | Execution profiles published for | Other ready versions publish | Runner installs |
 | --- | --- | --- | --- | --- |
-| Codex | any (authenticated) | `codex-cli 0.160.0`, `codex-cli 0.160.1` or `codex-cli 0.161.0` | same, without `execution_profiles` | `@openai/codex@0.161.0` |
+| Codex | any (authenticated) | `codex-cli 0.160.0` or newer | same, without `execution_profiles` | `@openai/codex@0.161.0` |
 | Claude | any (authenticated) | any | no version gate | `@anthropic-ai/claude-code@2.1.289` |
-| OpenCode | `1.3.15` or newer, below `2.0.0` | `1.18.34` | same, without `configuration_inheritance_options`, `execution_profiles` | `opencode-ai@1.18.34` |
+| OpenCode | `1.3.15` or newer, below `2.0.0` | `1.18.34` or newer, below `2.0.0` | same, without `configuration_inheritance_options`, `execution_profiles` | `opencode-ai@1.18.34` |
 | ACP agent | any agent answering ACP protocol v1; `session_continuation` and `mcp_attachments` follow its initialize response | any | no version gate | none; configure the agent's command |
 
 ### Provider capabilities

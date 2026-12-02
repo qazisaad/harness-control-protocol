@@ -364,7 +364,7 @@ for (const mode of ["reviewer", "exit"]) {
   });
 }
 
-it("Codex persistent profile rejects unverified native versions before launching an app-server", async () => {
+it("Codex persistent profile rejects releases older than the first verified app-server before launching one", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "hcp-retained-version-"));
   const executable = join(cwd, "codex.cjs"), record = join(cwd, "requests.jsonl");
   await writeFile(executable, fixture); await chmod(executable, 0o755);
@@ -372,7 +372,7 @@ it("Codex persistent profile rejects unverified native versions before launching
   selected.env = {VERSION: "codex-cli 0.159.0", RECORD: record};
   const adapter = new CodexHarnessAdapter();
   try {
-    for (const version of ["codex-cli 0.159.0", "codex-cli 0.160.2", "codex-cli 0.161.1", "codex-cli 0.161.0-beta.1"]) {
+    for (const version of ["codex-cli 0.159.0", "codex-cli 0.153.4"]) {
       selected.env = {VERSION: version, RECORD: record};
       await assert.rejects(adapter.startSession({payload: {...start("codex", cwd), execution_profile: "interactive"}, provider: selected}),
         (error: unknown) => error instanceof HarnessAdapterError && error.code === "native_profile_unsupported");

@@ -15,14 +15,14 @@ async function fixture(version: string, run: (adapter: CodexHarnessAdapter, prov
   const adapter = new CodexHarnessAdapter();
   try {await run(adapter, provider, cwd);} finally {await adapter.close();await rm(cwd, {recursive: true, force: true});}
 }
-test("persistent Codex profiles accept only individually verified 0.160.0, 0.160.1 and 0.161.0 releases", async () => {
-  for (const version of ["codex-cli 0.160.0", "codex-cli 0.160.1", "codex-cli 0.161.0"]) await fixture(version, async (adapter, provider) => {
+test("persistent Codex profiles accept every release from 0.160.0 onward, including untried newer ones", async () => {
+  for (const version of ["codex-cli 0.160.0", "codex-cli 0.161.0", "codex-cli 0.161.0-alpha", "codex-cli 0.172.0", "codex-cli 1.0.0"]) await fixture(version, async (adapter, provider) => {
     const result = await adapter.probe(provider);
     assert.equal(result.available, true);assert.equal(result.execution_capabilities?.execution_profiles?.find(profile => profile.id === "interactive")?.native_owner_closure, "owned_session");
   });
 });
-test("unknown Codex patches and prereleases neither advertise nor start persistent ownership", async () => {
-  for (const version of ["codex-cli 0.160.2", "codex-cli 0.160.1-alpha", "codex-cli 0.161.1", "codex-cli 0.161.0-alpha", "codex-cli 0.162.0"]) await fixture(version, async (adapter, provider, cwd) => {
+test("Codex releases older than the first verified app-server neither advertise nor start persistent ownership", async () => {
+  for (const version of ["codex-cli 0.159.9", "codex-cli 0.153.4"]) await fixture(version, async (adapter, provider, cwd) => {
     assert.equal((await adapter.probe(provider)).execution_capabilities?.execution_profiles, undefined);
     await assert.rejects(adapter.startSession({provider, payload: {session_id: "fixture", workspace_id: "fixture", provider_instance_id: "fixture", driver_kind: "codex",
       cwd, execution_profile: "interactive", continue_session: false, model_selection: {model: "fixture"}, sandbox_mode: "read_only", approval_policy: "ask", mcp_servers: []}}),

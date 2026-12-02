@@ -244,7 +244,9 @@ for (const controlled of [false, true]) test(`OpenCode ${controlled ? "controlle
       env.OPENCODE_AUTH_CONTENT = originalAuth;
       env.HCP_TEST_OPENCODE_VERSION = "opencode 1.18.35";
       await assert.rejects(runner.conversationOperation("version-drift", {session_id: "session", operation: {kind: "read"}}), /provider identity changed/);
-      await assert.rejects(runner.startSession({...start, session_id: "unsupported-version", continuation_group_key: "unsupported-version"}), /verified OpenCode 1.18.34/);
+      // A newer 1.x release runs controlled sessions; OpenCode 2's replaced server API does not.
+      env.HCP_TEST_OPENCODE_VERSION = "opencode v2.4.2";
+      await assert.rejects(runner.startSession({...start, session_id: "unsupported-version", continuation_group_key: "unsupported-version"}), /below 2\.0\.0/);
       env.HCP_TEST_OPENCODE_VERSION = "opencode 1.18.34";
     }
     runner = manager(new JsonRunnerStateStore(stateFile));
