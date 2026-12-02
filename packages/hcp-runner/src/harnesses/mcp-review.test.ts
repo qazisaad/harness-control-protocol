@@ -245,7 +245,7 @@ for (const mode of ["form", "url"] as const) for (const reviewed of [false, true
     }
     let calls = 0;
     const inputExpiry = new Date(Date.now() + 30000).toISOString();
-    const pending = parseMcpPendingInput({requestState: "private-opaque", _meta: {"com.prompt2agent/input-deadline": inputExpiry}, inputRequests: {question: {
+    const pending = parseMcpPendingInput({requestState: "private-opaque", _meta: {"hcp/input-deadline": inputExpiry}, inputRequests: {question: {
       method: "elicitation/create", params: mode === "form" ? {message: "Choose a name", requestedSchema: {type: "object",
         properties: {name: {type: "string", minLength: 1}}, required: ["name"]}}
         : {mode: "url", message: "Authorize", url: "https://auth.example/consent"},
@@ -299,7 +299,7 @@ test("an expired worker input cannot dispatch even while its caller lease is val
   const execution = owner.invoke(request, async () => {
     calls++;
     throw new McpInputRequiredError(parseMcpPendingInput({requestState: "opaque",
-      _meta: {"com.prompt2agent/input-deadline": new Date(Date.now() - 1000).toISOString()}, inputRequests: {question: {
+      _meta: {"hcp/input-deadline": new Date(Date.now() - 1000).toISOString()}, inputRequests: {question: {
       method: "elicitation/create", params: {message: "Confirm", requestedSchema: {type: "object", properties: {}}},
     }}}));
   }, new AbortController().signal);
@@ -458,8 +458,8 @@ for (const reviewed of [false, true]) {
       grant = (await approval)!;
     }
     const pending = parseMcpPendingInput({requestState: "original-worker",
-      _meta: {"com.prompt2agent/input-on-expiry": "cancel",
-        "com.prompt2agent/input-deadline": new Date(Date.now() - 1000).toISOString(),
+      _meta: {"hcp/input-on-expiry": "cancel",
+        "hcp/input-deadline": new Date(Date.now() - 1000).toISOString(),
         [MCP_REVIEW_META_KEY]: {kind: "delegated", input_request_id: "child",
           subject: {operation_id: "child-operation", tool_name: "write", arguments: {}, binding: "original-binding"}}},
       inputRequests: {child: {method: "elicitation/create", params: {message: "Confirm",
@@ -503,8 +503,8 @@ for (const delegated of [false]) for (const reviewed of [false, true]) {
       grant = (await approval)!;
     }
     const pending = parseMcpPendingInput({requestState: "original-worker",
-      _meta: {"com.prompt2agent/input-on-expiry": "cancel",
-        "com.prompt2agent/input-deadline": new Date(Date.now() - 1000).toISOString(),
+      _meta: {"hcp/input-on-expiry": "cancel",
+        "hcp/input-deadline": new Date(Date.now() - 1000).toISOString(),
         ...(delegated ? {[MCP_REVIEW_META_KEY]: {kind: "delegated", input_request_id: "child",
           subject: {operation_id: "child-operation", tool_name: "write", arguments: {}, binding: "original-binding"}}} : {})},
       inputRequests: {child: {method: "elicitation/create", params: {message: "Confirm",
@@ -540,7 +540,7 @@ test("an early timer wakeup cannot abort or cancel input before its deadline", a
   });
   const expiry = Date.now() + 100;
   const pending = parseMcpPendingInput({requestState: "original", _meta: {
-    "com.prompt2agent/input-on-expiry": "cancel", "com.prompt2agent/input-deadline": new Date(expiry).toISOString(),
+    "hcp/input-on-expiry": "cancel", "hcp/input-deadline": new Date(expiry).toISOString(),
   }, inputRequests: {q: {method: "elicitation/create", params: {message: "Confirm", requestedSchema: {type: "object", properties: {}}}}}});
   let calls = 0;
   await owner.invoke(request, async (_name, _args, _grant, reply) => {

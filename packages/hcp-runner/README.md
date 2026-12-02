@@ -90,7 +90,7 @@ Local capability leases bind to HCP sessions and local resources. Keep product o
 
 ### Managed child input expiry
 
-A server can explicitly advertise `com.prompt2agent/input-on-expiry: "cancel"` with `com.prompt2agent/input-deadline` on an input-required result. If that deadline expires while the original operation lease is still valid, the runner durably records a cancellation-only continuation and uses the original request state to collect the parent result. It never emits a human approval/input resolution for an automatic expiry. Without the explicit cancellation policy, expiry still stops the operation.
+A server can explicitly advertise `hcp/input-on-expiry: "cancel"` with `hcp/input-deadline` on an input-required result. If that deadline expires while the original operation lease is still valid, the runner durably records a cancellation-only continuation and uses the original request state to collect the parent result. It never emits a human approval/input resolution for an automatic expiry. Without the explicit cancellation policy, expiry still stops the operation.
 
 After process loss, an uncertain cancellation is fenced and never replayed; a saved terminal result can be delivered through the original native continuation. Automatic cancellation must produce a terminal result, not another input round. This does not grant permission to execute an expired child.
 

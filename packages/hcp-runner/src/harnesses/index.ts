@@ -1,5 +1,11 @@
 import type { HarnessMcpToolset, HarnessMcpContinuation, HarnessNativeInteractions, HarnessActiveTurnControls } from "./adapters/types.js";
-import {harnessSandboxOptionsSchema, normalizeGitRemote, type WorkspacePreflightCompleted} from "@harness-control/protocol";
+import {
+  harnessSandboxOptionsSchema,
+  normalizeGitRemote,
+  type HcpWorktreeCleanupRequestPayload,
+  type HcpWorktreeCleanupResultPayload,
+  type WorkspacePreflightCompleted,
+} from "@harness-control/protocol";
 import {detectWorkspaceGit} from "../workspaces/git.js";
 import {WorktreeIsolationError, WorktreeManager, defaultWorktreeRoot, worktreeEventMetadata, type PreparedWorktree} from "../workspaces/worktree.js";
 import { harnessOutputSchemaSchema, harnessPromptContextSchema, harnessNativePolicyReadbackSchema, harnessNativeMcpCatalogReadbackSchema, nativeConversationHistorySchema, hcpConversationResultPayloadSchema, hcpHarnessEventPayloadSchema, type HcpConversationRequestPayload, type HcpConversationResultPayload } from "@harness-control/protocol";
@@ -27,7 +33,7 @@ export {OwnedHarnessInputFileStore, type HarnessInputFileScope} from "./input-fi
 export {BoundedHarnessContentStore, type HarnessContentStore, type HarnessContentScope} from "./content-store.js";
 import type { PersistedMcpReview } from "../state/mcp-review.js";
 import type { McpInputReply } from "../mcp/input-required.js";
-import { realpath } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import {realpathSync} from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import {isDeepStrictEqual} from "node:util";
@@ -790,6 +796,126 @@ export class HarnessSessionManager {
       if (session.nativeWorkClosureUnconfirmed || unresolvedNativeAdmissions(state) || Object.values(state?.items ?? {}).some(work => !isNativeWorkTerminal(work.status))) return true;
     }
     return false;
+  }
+
+  #isSessionIdle(sessionId: string, session: HarnessSession): boolean {
+    if (this.#startingSessions.has(sessionId)) return false;
+    if ([...this.#runningTurns.keys()].some(key => key.startsWith(`${sessionId}:`))) return false;
+    if ([...this.#mcpResumes.keys()].some(key => key.startsWith(`${sessionId}:`))) return false;
+    if (this.#stateStore.pendingMcpReviews().some(review => review.start.session_id === sessionId)) return false;
+    const state = this.#stateStore.nativeWorkState(sessionId);
+    if (session.nativeWorkClosureUnconfirmed || unresolvedNativeAdmissions(state) || Object.values(state?.items ?? {}).some(work => !isNativeWorkTerminal(work.status))) return false;
+    return true;
+  }
+
+  /** Cleanly stops idle warm sessions matching `filter` (or all idle sessions) and returns their `session.exited` events. */
+  async evictIdleSessions(reason: string, filter?: (session: HarnessSession) => boolean): Promise<HcpHarnessEventPayload[]> {
+    const targets = [...this.#sessions.entries()]
+      .filter(([id, session]) => (!filter || filter(session)) && this.#isSessionIdle(id, session))
+      .map(([id]) => id);
+    const events: HcpHarnessEventPayload[] = [];
+    for (const sessionId of targets) {
+      try {
+        events.push(...await this.stopSession(sessionId, reason));
+      } catch {
+        // Ignore sessions that already closed concurrently.
+      }
+    }
+    return events;
+  }
+
+  /**
+   * Direct host-level worktree cleanup: auto-evicts idle sessions holding the target worktree,
+   * refuses with `busy` if any active turn or pending interaction holds it, and deletes the worktree on disk.
+   */
+  async cleanupWorktree(
+    commandId: string,
+    request: HcpWorktreeCleanupRequestPayload,
+  ): Promise<{ result: HcpWorktreeCleanupResultPayload; events: HcpHarnessEventPayload[] }> {
+    const workspace = this.#config.workspaces.find(entry => entry.id === request.workspace_id);
+    if (!workspace) {
+      return {
+        events: [],
+        result: {
+          command_id: commandId,
+          workspace_id: request.workspace_id,
+          worktree_key: request.worktree_key,
+          outcome: "failed",
+          error_code: "workspace_not_found",
+          message: `Workspace '${request.workspace_id}' is not configured on this runner.`,
+        },
+      };
+    }
+
+    const matching = [...this.#sessions.entries()].filter(
+      ([, session]) =>
+        session.worktree?.workspaceId === request.workspace_id &&
+        session.worktree?.worktreeKey === request.worktree_key,
+    );
+    if (matching.some(([id, session]) => !this.#isSessionIdle(id, session))) {
+      return {
+        events: [],
+        result: {
+          command_id: commandId,
+          workspace_id: request.workspace_id,
+          worktree_key: request.worktree_key,
+          outcome: "busy",
+          error_code: "worktree_busy",
+          message: "Worktree is currently held by an active session.",
+        },
+      };
+    }
+
+    const events = await this.evictIdleSessions(
+      "Worktree cleanup requested",
+      session =>
+        session.worktree?.workspaceId === request.workspace_id &&
+        session.worktree?.worktreeKey === request.worktree_key,
+    );
+
+    const worktreePath = this.#worktrees.worktreePathFor(request.workspace_id, request.worktree_key);
+    let exists = true;
+    try {
+      await stat(worktreePath);
+    } catch {
+      exists = false;
+    }
+    if (!exists) {
+      return {
+        events,
+        result: {
+          command_id: commandId,
+          workspace_id: request.workspace_id,
+          worktree_key: request.worktree_key,
+          outcome: "already_absent",
+        },
+      };
+    }
+
+    try {
+      await this.#worktrees.removeWorktree({ sourceWorkspacePath: workspace.path, worktreePath });
+      return {
+        events,
+        result: {
+          command_id: commandId,
+          workspace_id: request.workspace_id,
+          worktree_key: request.worktree_key,
+          outcome: "deleted",
+        },
+      };
+    } catch (error: unknown) {
+      return {
+        events,
+        result: {
+          command_id: commandId,
+          workspace_id: request.workspace_id,
+          worktree_key: request.worktree_key,
+          outcome: "failed",
+          error_code: "workspace_isolation_failed",
+          message: error instanceof Error ? error.message : String(error),
+        },
+      };
+    }
   }
 
   activeSessionCount(): number {

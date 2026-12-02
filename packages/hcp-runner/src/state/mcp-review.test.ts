@@ -233,7 +233,7 @@ test("automatic expiry persists cancel-only state and rejects early, rebound or 
   try {
     const {review} = pending();
     const request = parseMcpPendingInput({requestState: "original",
-      _meta: {"com.prompt2agent/input-on-expiry": "cancel", "com.prompt2agent/input-deadline": new Date(Date.now() - 1000).toISOString()},
+      _meta: {"hcp/input-on-expiry": "cancel", "hcp/input-deadline": new Date(Date.now() - 1000).toISOString()},
       inputRequests: {q: {method: "elicitation/create", params: {message: "Confirm", requestedSchema: {type: "object", properties: {}}}}}});
     const waiting: PersistedMcpReview = {...review, expires_at: new Date(Date.now() + 60000).toISOString(),
       outcome: {phase: "input_waiting", input_request_id: "child", protocol_round: 1, pending: request}};
@@ -256,8 +256,8 @@ test("automatic expiry persists cancel-only state and rejects early, rebound or 
     assert.equal(new JsonRunnerStateStore(path).getMcpReview("session")?.outcome.phase, "expiry_completed");
     assert.equal(restarted.replayEventsAfter("session", 0)?.length, 1);
     for (const metadata of [
-      {"com.prompt2agent/input-on-expiry": "stop", "com.prompt2agent/input-deadline": new Date(Date.now() - 1000).toISOString()},
-      {"com.prompt2agent/input-on-expiry": "cancel", "com.prompt2agent/input-deadline": new Date(Date.now() + 30000).toISOString()},
+      {"hcp/input-on-expiry": "stop", "hcp/input-deadline": new Date(Date.now() - 1000).toISOString()},
+      {"hcp/input-on-expiry": "cancel", "hcp/input-deadline": new Date(Date.now() + 30000).toISOString()},
     ]) {
       const memory = new MemoryRunnerStateStore();
       const pendingInput = {...request, _meta: metadata};

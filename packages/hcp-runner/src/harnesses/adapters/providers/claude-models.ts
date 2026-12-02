@@ -38,7 +38,7 @@ export function projectClaudeModels(value: unknown): HarnessModel[] {
     ...(model === defaultModel ? {is_default: true} : {}), capabilities: {
     image_input: true,
     option_descriptors: [...(model.supportsEffort && model.supportedEffortLevels?.length ? [{
-      id: "effort", label: "Effort", type: "select" as const,
+      id: "effort", label: "Effort", role: "reasoning_effort" as const, type: "select" as const,
       values: model.supportedEffortLevels.map(value => ({value, label: value})),
     }] : []),
       ...(model.supportsAdaptiveThinking ? [{id: "thinking", label: "Thinking", type: "boolean" as const}] : []),

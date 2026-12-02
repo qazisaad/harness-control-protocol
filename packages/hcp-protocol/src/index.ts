@@ -32,7 +32,16 @@ import {harnessPromptContextSchema, harnessPromptContextPreparedSchema, type Har
 export * from "./prompt-context.js";
 import {harnessOutputSchemaSchema, type HarnessOutputSchema} from "./output-schema.js";
 export * from "./output-schema.js";
-import {harnessWorkspaceIsolationSchema, harnessWorkspaceIsolationResultSchema, type HarnessWorkspaceIsolation, type HarnessWorkspaceIsolationResult} from "./workspace-isolation.js";
+import {
+  harnessWorkspaceIsolationSchema,
+  harnessWorkspaceIsolationResultSchema,
+  hcpWorktreeCleanupRequestPayloadSchema,
+  hcpWorktreeCleanupResultPayloadSchema,
+  type HarnessWorkspaceIsolation,
+  type HarnessWorkspaceIsolationResult,
+  type HcpWorktreeCleanupRequestPayload,
+  type HcpWorktreeCleanupResultPayload,
+} from "./workspace-isolation.js";
 export * from "./workspace-isolation.js";
 import {harnessNativeFeedbackCapabilitiesSchema} from "./feedback.js";
 export * from "./feedback.js";
@@ -64,6 +73,8 @@ export const HOST_LIFECYCLE_MESSAGE_TYPES = [
   "host.replay.unavailable",
   "host.workspaces.request",
   "host.workspaces.result",
+  "host.worktree.cleanup.request",
+  "host.worktree.cleanup.result",
   "host.providers.setup.request",
   "host.providers.setup.result",
 ] as const;
@@ -314,6 +325,7 @@ export type ProviderAuthSnapshot = {
 export type HarnessOptionDescriptor = {
   id: string;
   label: string;
+  role?: "reasoning_effort";
   type: "select" | "boolean" | "number" | "string";
   values?: Array<{ value: string; label: string }>;
   default_value?: string | boolean | number;
@@ -449,6 +461,7 @@ export type HarnessProviderSnapshot = {
   provider_instance_id: string;
   driver_kind: string;
   display_name?: string;
+  vendor?: string;
   accent_color?: string;
   enabled: boolean;
   installed: boolean;
@@ -1130,6 +1143,20 @@ const streamableHttpUrlSchema = z.string().url().refine(
 
 export const hcpVersionSchema = z.literal(HCP_VERSION);
 
+export const HCP_CANONICAL_ERROR_CODES = [
+  "auth_required",
+  "quota_exceeded",
+  "rate_limited",
+  "native_history_unusable",
+  "model_unavailable",
+  "sandbox_refused",
+  "worktree_busy",
+  "provider_internal",
+] as const;
+
+export const hcpCanonicalErrorCodeSchema = z.enum(HCP_CANONICAL_ERROR_CODES);
+export type HcpCanonicalErrorCode = z.infer<typeof hcpCanonicalErrorCodeSchema>;
+
 export const hcpErrorSchema = z
   .object({
     code: nonEmptyStringSchema,
@@ -1277,6 +1304,7 @@ export const harnessOptionDescriptorSchema = z
   .object({
     id: nonEmptyStringSchema,
     label: nonEmptyStringSchema,
+    role: z.enum(["reasoning_effort"]).optional(),
     type: z.enum(["select", "boolean", "number", "string"]),
     values: z
       .array(
@@ -1343,6 +1371,7 @@ export const harnessProviderSnapshotSchema = z
     provider_instance_id: nonEmptyStringSchema,
     driver_kind: nonEmptyStringSchema,
     display_name: nonEmptyStringSchema.optional(),
+    vendor: nonEmptyStringSchema.optional(),
     accent_color: nonEmptyStringSchema.optional(),
     enabled: z.boolean(),
     installed: z.boolean(),
@@ -2931,6 +2960,7 @@ export const harnessApprovalRequestedEventDataSchema = z
         detail: z.string().optional(),
       })
       .strict(),
+    display_details: unknownRecordSchema.optional(),
   })
   .strict()
   // A label describes an offered decision only.
@@ -3456,6 +3486,8 @@ export const hcpHarnessEventMessageSchema = hcpTypedEnvelopeSchema("harness.even
 
 export const hcpWorkspacesRequestMessageSchema = hcpTypedEnvelopeSchema("host.workspaces.request", hcpWorkspacesRequestPayloadSchema);
 export const hcpWorkspacesResultMessageSchema = hcpTypedEnvelopeSchema("host.workspaces.result", hcpWorkspacesResultPayloadSchema);
+export const hcpWorktreeCleanupRequestMessageSchema = hcpTypedEnvelopeSchema("host.worktree.cleanup.request", hcpWorktreeCleanupRequestPayloadSchema);
+export const hcpWorktreeCleanupResultMessageSchema = hcpTypedEnvelopeSchema("host.worktree.cleanup.result", hcpWorktreeCleanupResultPayloadSchema);
 export const hcpProviderSetupRequestMessageSchema = hcpTypedEnvelopeSchema("host.providers.setup.request", hcpProviderSetupRequestPayloadSchema);
 export const hcpProviderSetupResultMessageSchema = hcpTypedEnvelopeSchema("host.providers.setup.result", hcpProviderSetupResultPayloadSchema);
 
@@ -3470,6 +3502,8 @@ export const hcpMessageSchema = z.discriminatedUnion("type", [
   hcpAccountsSnapshotMessageSchema,
   hcpWorkspacesRequestMessageSchema,
   hcpWorkspacesResultMessageSchema,
+  hcpWorktreeCleanupRequestMessageSchema,
+  hcpWorktreeCleanupResultMessageSchema,
   hcpProviderSetupRequestMessageSchema,
   hcpProviderSetupResultMessageSchema,
   hcpCommandAckMessageSchema,
@@ -3533,6 +3567,8 @@ export type HcpMessage =
   | HcpEnvelope<"host.accounts.snapshot", HcpAccountsSnapshotPayload>
   | HcpEnvelope<"host.workspaces.request", HcpWorkspacesRequestPayload>
   | HcpEnvelope<"host.workspaces.result", HcpWorkspacesResultPayload>
+  | HcpEnvelope<"host.worktree.cleanup.request", HcpWorktreeCleanupRequestPayload>
+  | HcpEnvelope<"host.worktree.cleanup.result", HcpWorktreeCleanupResultPayload>
   | HcpEnvelope<"host.providers.setup.request", HcpProviderSetupRequestPayload>
   | HcpEnvelope<"host.providers.setup.result", HcpProviderSetupResultPayload>
   | HcpCommandAckMessage

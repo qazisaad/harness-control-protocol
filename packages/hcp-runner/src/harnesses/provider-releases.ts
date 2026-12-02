@@ -114,9 +114,45 @@ export function providerRelease(agent: HcpProviderSetupAgent, versionLine: strin
   return PROVIDER_RELEASES[agent].versionPattern.exec(versionLine ?? "")?.[1];
 }
 
+/** Version compatibility policy: strict exact-version pinning (default) or minimum-compatible within major version. */
+export type ProviderVersionPolicy = "strict_pinned" | "minimum_compatible";
+
+function minimumSupportedCore(entry: ProviderRelease): [number, number, number] | undefined {
+  const candidates: Array<[number, number, number]> = [];
+  const defaultCore = releaseCore(entry.version);
+  if (defaultCore) candidates.push(defaultCore);
+  for (const rule of entry.rules) {
+    if (rule.status !== "supported") continue;
+    if ("exact" in rule) {
+      for (const version of rule.exact) {
+        const core = releaseCore(version);
+        if (core) candidates.push(core);
+      }
+    } else {
+      const core = releaseCore(rule.from);
+      if (core) candidates.push(core);
+    }
+  }
+  if (!candidates.length) return undefined;
+  return candidates.reduce((min, cur) => (compareCores(cur, min) < 0 ? cur : min));
+}
+
 /** How this runner treats the release an agent's `--version` line reports. */
-export function providerSupport(agent: HcpProviderSetupAgent, versionLine: string | undefined): ProviderSupportClass {
-  return classify(PROVIDER_RELEASES[agent], providerRelease(agent, versionLine));
+export function providerSupport(
+  agent: HcpProviderSetupAgent,
+  versionLine: string | undefined,
+  policy: ProviderVersionPolicy = "strict_pinned",
+): ProviderSupportClass {
+  const entry = PROVIDER_RELEASES[agent];
+  const release = providerRelease(agent, versionLine);
+  const strict = classify(entry, release);
+  if (policy === "strict_pinned" || strict === "supported" || release === undefined) return strict;
+  const core = releaseCore(release);
+  const minimum = minimumSupportedCore(entry);
+  if (core && minimum && core[0] === minimum[0] && compareCores(core, minimum) >= 0) {
+    return "supported";
+  }
+  return strict;
 }
 
 /** Whether the reported release provides a native feature only some supported releases have. */

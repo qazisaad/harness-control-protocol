@@ -1,4 +1,4 @@
-import {convexRunnerDemandSource, type RunnerDemandSource} from "./runner-demand.js";
+import {httpPollRunnerDemandSource, type RunnerDemandSource} from "./runner-demand.js";
 import type {RunnerCredential} from "../pairing/index.js";
 import { AccountUsageReader } from "../accounts/index.js";
 import { WorkspaceManager } from "../workspaces/index.js";
@@ -23,6 +23,7 @@ import {
   type HcpConversationResultPayload,
   type HcpAckPayload,
   type HcpNackPayload,
+  type RunnerDemandChannel,
   type ControlPlaneCommandMessageType,
   type LocalActionErrorPayload,
   type LocalActionResponsePayload,
@@ -96,7 +97,7 @@ export type RunnerReconnectOptions = {
   maxDelayMs?: number;
 };
 
-type RunnerAuthorization = {connection_token: string; demand?: {convex_url: string; query_name: "hcp:runnerDemand"; idle_seconds: number} | undefined};
+type RunnerAuthorization = {connection_token: string; demand?: RunnerDemandChannel | undefined};
 
 export type RunnerConnectionOptions = {
   demandCredential?: RunnerCredential;
@@ -211,7 +212,7 @@ export class RunnerConnection {
     const connectionToken = typeof authorization === "string" ? authorization : authorization?.connection_token;
     if (typeof authorization === "object" && authorization.demand && this.#demandCredential && !this.#demandSource) {
       this.#idleMs = authorization.demand.idle_seconds * 1000;
-      this.#demandSource = convexRunnerDemandSource(authorization.demand.convex_url, this.#demandCredential);
+      this.#demandSource = httpPollRunnerDemandSource(authorization.demand.url, this.#demandCredential, authorization.demand.poll_interval_seconds);
       this.#subscribeDemand();
     }
     const socket = new WebSocket(this.#config.control_plane_url, {
@@ -298,6 +299,7 @@ export class RunnerConnection {
         "account_usage",
         "workspaces",
         "workspace_isolation_git_worktree",
+        "worktree_cleanup_v1",
         "mcp_streamable_http",
         "local_filesystem",
         "local_git",
@@ -361,6 +363,10 @@ export class RunnerConnection {
         const socket = this.#socket;
         if (!this.#accepted) return;
         const started = performance.now();
+        if (envelope.payload.operation.kind !== "browse" && envelope.payload.operation.kind !== "list") {
+          const evicted = await this.#harnessSessions.evictIdleSessions("Workspace configuration updated");
+          for (const event of evicted) this.#sendEventIfConnected(event);
+        }
         const result = await this.#workspaces.execute(envelope.id, envelope.payload);
         // Directory reads must not probe every provider or republish the catalog.
         if (envelope.metadata?.interactive_refresh === true) await this.#sendCapabilities();
@@ -369,6 +375,19 @@ export class RunnerConnection {
         return;
       }
       case "host.workspaces.result":
+        return;
+      case "host.worktree.cleanup.request": {
+        const socket = this.#socket;
+        if (!this.#accepted) return;
+        const started = performance.now();
+        const { result, events } = await this.#harnessSessions.cleanupWorktree(envelope.id, envelope.payload);
+        for (const event of events) this.#sendEventIfConnected(event);
+        if (socket === this.#socket && this.#accepted) {
+          this.#send(createHcpEnvelope("host.worktree.cleanup.result", result, { duration_ms: performance.now() - started }));
+        }
+        return;
+      }
+      case "host.worktree.cleanup.result":
         return;
       case "host.providers.setup.request": {
         const socket = this.#socket;

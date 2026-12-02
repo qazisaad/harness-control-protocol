@@ -60,7 +60,7 @@ it("concurrent SDK responses retain their own metadata even with identical input
 it("input deadlines survive persistence and can only shorten caller authority", () => {
   const expiry = "2026-09-21T15:00:00.000Z";
   const pending = (hint: unknown) => parseMcpPendingInput({inputRequests: {question},
-    _meta: {"com.prompt2agent/input-deadline": hint}});
+    _meta: {"hcp/input-deadline": hint}});
   const earlier = "2026-09-21T14:00:00.000Z";
   assert.equal(mcpInputExpiresAt(JSON.parse(JSON.stringify(pending(earlier))), expiry), earlier);
   assert.equal(mcpInputExpiresAt(mcpPendingInputSchema.parse(JSON.parse(JSON.stringify(pending(earlier)))), expiry), earlier);

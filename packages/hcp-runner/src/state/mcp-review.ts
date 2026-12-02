@@ -105,7 +105,7 @@ export function validateMcpTransition(previous: PersistedMcpReview | undefined, 
         outcome.action_json === old.action_json && outcome.action_hash === old.action_hash && event !== undefined;
     } else if ((old?.phase === "input_waiting" || old?.phase === "review_waiting") && outcome.phase === "expiry_resuming") {
       const expected = Object.fromEntries(Object.keys(old.pending.inputRequests ?? {}).map(key => [key, {action: "cancel"}]));
-      advances = !event && old.pending._meta?.["com.prompt2agent/input-on-expiry"] === "cancel" &&
+      advances = !event && old.pending._meta?.["hcp/input-on-expiry"] === "cancel" &&
         Date.parse(mcpInputExpiresAt(old.pending, previous.expires_at)) <= Date.now() &&
         Date.parse(previous.expires_at) > Date.now() &&
         outcome.input_request_id === old.input_request_id && outcome.protocol_round === old.protocol_round &&

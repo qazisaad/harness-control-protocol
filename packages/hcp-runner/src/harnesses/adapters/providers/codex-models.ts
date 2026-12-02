@@ -57,6 +57,7 @@ export async function codexModels(
               {
                 id: "reasoningEffort",
                 label: "Reasoning effort",
+                role: "reasoning_effort",
                 type: "select",
                 default_value: model.defaultReasoningEffort,
                 values: model.supportedReasoningEfforts.map(

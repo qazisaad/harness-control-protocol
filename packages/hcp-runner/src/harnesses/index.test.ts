@@ -1152,7 +1152,7 @@ for (const completed of [false, true]) it(`recovers automatic expiry without rep
   const request = {attachment_name: "tools", tool_name: "lookup", arguments: {},
     native_thread_id: "original-thread", native_turn_id: "original-turn", native_call_id: "original-call"};
   const pending = parseMcpPendingInput({requestState: "original-state",
-    _meta: {"com.prompt2agent/input-on-expiry": "cancel", "com.prompt2agent/input-deadline": new Date(Date.now() - 1000).toISOString()},
+    _meta: {"hcp/input-on-expiry": "cancel", "hcp/input-deadline": new Date(Date.now() - 1000).toISOString()},
     inputRequests: {q: {method: "elicitation/create", params: {message: "Confirm", requestedSchema: {type: "object", properties: {}}}}}});
   const result = {is_error: false, content: [{type: "text" as const, text: "parent result"}]};
   const original = owner.invoke(request, async (_name, _args, _grant, reply) => {

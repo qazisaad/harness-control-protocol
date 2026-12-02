@@ -23,6 +23,23 @@ const questionSchema = bindingSchema.extend({questions: z.array(z.object({
 /** How long a native approval or question waits for a person before it expires. */
 export const NATIVE_INTERACTION_MAX_WAIT_MS = 7 * 24 * 60 * 60_000;
 
+const HIDDEN_NATIVE_APPROVAL_FIELDS = new Set([
+  "threadId", "turnId", "itemId", "callId", "approvalId", "startedAtMs",
+  "availableDecisions", "proposedExecpolicyAmendment", "proposedNetworkPolicyAmendments",
+  "session_permission_updates", "saved_permission_updates", "options", "reason",
+]);
+
+function normalizedApprovalDisplayDetails(action: unknown): Record<string, unknown> | undefined {
+  if (!action || typeof action !== "object" || Array.isArray(action)) return undefined;
+  const raw = (action as Record<string, unknown>).details;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const filtered: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!HIDDEN_NATIVE_APPROVAL_FIELDS.has(key) && value !== undefined) filtered[key] = value;
+  }
+  return Object.keys(filtered).length > 0 ? filtered : undefined;
+}
+
 /** Owns native requests only; an MCP decision cannot resolve one of these requests. */
 export class NativeInteractions {
   #pending: Approval | Question | undefined;
@@ -129,6 +146,7 @@ export class NativeInteractions {
         .filter(([decision, label]) => allowed.includes(decision as HarnessApprovalDecision) && !!label?.trim())
         .map(([decision, label]) => [decision, label!.trim().slice(0, 512)]));
       if (!allowed.length) throw new HarnessAdapterError("native_decisions_unsupported", "Native provider offered no supported decision.");
+      const displayDetails = normalizedApprovalDisplayDetails(action);
       const expires = this.#expires();
       const reply = await this.#wait<ApprovalReply>(signal,
         {kind: "approval", id, actionHash, expires, allowed, ...(rejectionFeedback ? {rejectionFeedback: true} : {}), ...(identity ? {nativeRequest: identity} : {})}, () => this.emit({event_type: "approval.requested", ...(this.turn.turn_id ? {turn_id: this.turn.turn_id} : {}),
@@ -137,6 +155,7 @@ export class NativeInteractions {
             ...(this.nativeWorkId ? {native_work_id: this.nativeWorkId} : {}),
             risk_class: "high", action, action_hash: actionHash, ...(rejectionFeedback ? {rejection_feedback_supported: true} : {}), allowed_decisions: allowed,
             ...(Object.keys(decisionLabels).length ? {decision_labels: decisionLabels} : {}),
+            ...(displayDetails ? {display_details: displayDetails} : {}),
             expires_at: new Date(expires).toISOString(), display: {title: {command: "Approve native command", file_read: "Approve native file read",
               file_change: "Approve native file change", permissions: "Approve native permissions", other: "Approve native action"}[requestType], detail: `Native item ${binding.itemId}`}}}));
       return reply;

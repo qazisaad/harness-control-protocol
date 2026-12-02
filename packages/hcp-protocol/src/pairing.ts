@@ -43,13 +43,17 @@ export const pairingExchangeResponseSchema = z.discriminatedUnion("status", [
 export const connectionTokenRequestSchema = z.object({
   ...identity,
   demand_supported: z.boolean().optional(),
-  protocol_schema_sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  protocol_schema_sha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   credential_id: z.string().min(1),
   credential_secret: z.string().min(1).max(256),
 }).strict();
 export const runnerDemandChannelSchema = z.object({
-  convex_url: z.string().url(), query_name: z.literal("hcp:runnerDemand"), idle_seconds: z.number().int().min(30).max(3600),
+  transport: z.literal("http_poll"),
+  url: z.string().url(),
+  idle_seconds: z.number().int().min(30).max(3600),
+  poll_interval_seconds: z.number().int().min(5).max(300).optional(),
 }).strict();
+export type RunnerDemandChannel = z.infer<typeof runnerDemandChannelSchema>;
 export const connectionTokenResponseSchema = z.object({
   demand: runnerDemandChannelSchema.optional(),
   connection_token: z.string().min(1),

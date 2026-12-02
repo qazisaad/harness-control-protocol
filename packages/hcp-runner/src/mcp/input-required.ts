@@ -19,7 +19,7 @@ export type McpInputReply = {pending: McpPendingInput; responses: InputResponses
 /** An optional server deadline can shorten the caller's existing deadline. */
 export function mcpInputExpiresAt(pending: McpPendingInput, callerExpiry: string): string {
   let expiry = Date.parse(z.iso.datetime({offset: true}).parse(callerExpiry));
-  const hint = pending._meta?.["com.prompt2agent/input-deadline"];
+  const hint = pending._meta?.["hcp/input-deadline"];
   if (hint !== undefined) expiry = Math.min(expiry, Date.parse(z.iso.datetime({offset: true}).parse(hint)));
   return new Date(expiry).toISOString();
 }

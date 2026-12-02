@@ -292,7 +292,6 @@
         "runner_id",
         "host_id",
         "protocol_version",
-        "protocol_schema_sha256",
         "credential_id",
         "credential_secret"
       ],
@@ -305,23 +304,28 @@
         "demand": {
           "type": "object",
           "properties": {
-            "convex_url": {
+            "transport": {
+              "type": "string",
+              "const": "http_poll"
+            },
+            "url": {
               "type": "string",
               "format": "uri"
-            },
-            "query_name": {
-              "type": "string",
-              "const": "hcp:runnerDemand"
             },
             "idle_seconds": {
               "type": "integer",
               "minimum": 30,
               "maximum": 3600
+            },
+            "poll_interval_seconds": {
+              "type": "integer",
+              "minimum": 5,
+              "maximum": 300
             }
           },
           "required": [
-            "convex_url",
-            "query_name",
+            "transport",
+            "url",
             "idle_seconds"
           ],
           "additionalProperties": false

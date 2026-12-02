@@ -112,11 +112,19 @@ export class ProviderInstanceRegistry {
       ? driver?.status ?? (available ? "ready" : "unavailable")
       : "disabled";
 
+const DRIVER_VENDORS: Record<string, string> = {
+  codex: "openai",
+  claude: "anthropic",
+  opencode: "opencode",
+};
+
+    const vendor = DRIVER_VENDORS[provider.driver_kind];
     const snapshot: HarnessProviderSnapshot = {
       ...(driver?.execution_capabilities ? { execution_capabilities: driver.execution_capabilities } : {}),
       provider_instance_id: provider.id,
       driver_kind: provider.driver_kind,
       ...(provider.display_name ? { display_name: provider.display_name } : {}),
+      ...(vendor ? { vendor } : {}),
       ...(provider.accent_color ? { accent_color: provider.accent_color } : {}),
       enabled,
       installed,

@@ -24,7 +24,7 @@ function operationExpiresAt(record: PersistedMcpReview): string {
 function platformReleasesChildReview(record: PersistedMcpReview): boolean {
   const outcome = record.outcome;
   const pending = outcome.phase === "review_waiting" ? outcome.pending : outcome.phase === "review_resuming" ? outcome.reply.pending : undefined;
-  return pending?._meta?.["com.prompt2agent/input-on-expiry"] === "cancel";
+  return pending?._meta?.["hcp/input-on-expiry"] === "cancel";
 }
 
 function declineExpiresAt(record: PersistedMcpReview): string {
@@ -284,7 +284,7 @@ export class HarnessMcpReview implements HarnessMcpReviewer {
       const expire = (): void => {
         const remaining = Date.parse(waitUntil) - Date.now();
         if (remaining > 0 && !signal.aborted) {timer = setTimeout(expire, remaining); return;}
-        if (signal.aborted || platformReleased || error.pending._meta?.["com.prompt2agent/input-on-expiry"] !== "cancel" ||
+        if (signal.aborted || platformReleased || error.pending._meta?.["hcp/input-on-expiry"] !== "cancel" ||
             Date.parse(record.expires_at) <= Date.now()) {abort(); return;}
         try {
           const reply = mcpInputReplySchema.parse({pending: error.pending,

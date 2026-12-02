@@ -145,6 +145,7 @@ export class HcpHostConnection {
       case "hcp.command.ack":
       case "hcp.command.nack":
       case "host.workspaces.result":
+      case "host.worktree.cleanup.result":
       case "host.providers.setup.result":
       case "harness.conversation.result":
       case "local.action.response":
@@ -303,6 +304,10 @@ export class HcpHostConnection {
       pending = this.#pending.get(message.payload.request_id);
       if (pending?.command.type !== "host.providers.setup.request" || pending.command.payload.agent !== message.payload.agent
         || pending.command.payload.action !== message.payload.action) return;
+    } else if (message.type === "host.worktree.cleanup.result") {
+      pending = this.#pending.get(message.payload.command_id);
+      if (pending?.command.type !== "host.worktree.cleanup.request" || pending.command.payload.workspace_id !== message.payload.workspace_id
+        || pending.command.payload.worktree_key !== message.payload.worktree_key) return;
     } else if (message.type === "host.workspaces.result" || message.type === "harness.session.snapshot") {
       pending = this.#pending.get(message.type === "host.workspaces.result" ? message.payload.request_id : message.payload.command_id);
       if (pending && (message.type === "host.workspaces.result" ? pending.command.type !== "host.workspaces.request"
@@ -564,6 +569,9 @@ export class HcpHostConnection {
   }
   manageWorkspaces(payload: Payload<"host.workspaces.request">, command?: CommandOptions, wait?: WaitOptions) {
     return this.send(createCommand({ type: "host.workspaces.request", payload }, command), wait);
+  }
+  cleanupWorktree(payload: Payload<"host.worktree.cleanup.request">, command?: CommandOptions, wait?: WaitOptions) {
+    return this.send(createCommand({ type: "host.worktree.cleanup.request", payload }, command), wait);
   }
   /**
    * Asks the runner to install or update one agent at the runner's tested version. Resolves with the
