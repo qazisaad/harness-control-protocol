@@ -41,6 +41,8 @@ function xml(value: string): string {
 /**
  * A per-user LaunchAgent. It starts at login and restarts the runner only after a crash
  * (non-zero exit); a clean stop, such as `hcp-runner service uninstall`, stays stopped.
+ * Use Standard scheduling because the runner starts latency-sensitive CLI probes
+ * and turns in response to user requests, including after an idle wake.
  */
 export function launchdPlist(spec: ServiceSpec): string {
   const string = (value: string): string => `<string>${xml(value)}</string>`;
@@ -71,7 +73,7 @@ ${programArguments(spec).map(argument => `    ${string(argument)}`).join("\n")}
   <key>ThrottleInterval</key>
   <integer>10</integer>
   <key>ProcessType</key>
-  <string>Background</string>
+  <string>Standard</string>
   <key>StandardOutPath</key>
   ${string(spec.logPath)}
   <key>StandardErrorPath</key>

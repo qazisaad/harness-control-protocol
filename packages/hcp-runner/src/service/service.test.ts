@@ -34,6 +34,7 @@ describe("service definitions", () => {
     assert.match(plist, /<array>\s*<string>\/opt\/node 22\/bin\/node<\/string>\s*<string>\/Users\/a&amp;b\/\.hcp-runner\/runtime\/current\/[^<]+<\/string>\s*<string>run<\/string>\s*<string>--config<\/string>\s*<string>\/Users\/a&amp;b\/\.hcp-runner\/connections\/0123456789abcdef\/runner\.json<\/string>\s*<\/array>/);
     assert.match(plist, /<key>KeepAlive<\/key>\s*<dict>\s*<key>SuccessfulExit<\/key>\s*<false\/>/);
     assert.match(plist, /<key>RunAtLoad<\/key>\s*<true\/>/);
+    assert.match(plist, /<key>ProcessType<\/key>\s*<string>Standard<\/string>/);
     assert.match(plist, /<key>StandardErrorPath<\/key>\s*<string>\/Users\/a&amp;b\/\.hcp-runner\/logs\/runner-0123456789abcdef\.log<\/string>/);
     assert.match(plist, /<key>PATH<\/key>\s*<string>\/opt\/homebrew\/bin:\/usr\/bin:\/bin<\/string>/);
   });
