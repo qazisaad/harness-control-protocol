@@ -8,8 +8,9 @@ import { createHcpEnvelope, parseJsonHcpMessage, type HcpMessage } from "@harnes
 import { RunnerConfigSchema } from "../config/index.js";
 import { HarnessSessionManager } from "../harnesses/index.js";
 import { providerSupport } from "../harnesses/provider-releases.js";
+import { WebSocketServer } from "ws";
 import { createLocalHcpConnection } from "./local-transport.js";
-import { httpPollRunnerDemandSource } from "./runner-demand.js";
+import { websocketRunnerDemandSource } from "./runner-demand.js";
 
 test("createLocalHcpConnection completes handshake, mock turn, and direct worktree cleanup with zero sockets", async () => {
   const dir = await mkdtemp(join(tmpdir(), "hcp-local-transport-"));
@@ -58,17 +59,23 @@ test("createLocalHcpConnection completes handshake, mock turn, and direct worktr
   }
 });
 
-test("httpPollRunnerDemandSource sends non-minting credential_hash and never raw credential_secret", async () => {
-  let capturedBody: Record<string, unknown> | undefined;
-  const fakeFetch = (async (_url: unknown, init?: RequestInit) => {
-    capturedBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
-    return new Response(JSON.stringify({ generation: 7, pending: true }), { status: 200 });
-  }) as unknown as typeof fetch;
-
+test("websocketRunnerDemandSource sends non-minting credential_hash header and receives push wake frames", async () => {
   const secret = "super-secret-runner-token-value";
-  const source = httpPollRunnerDemandSource(
-    "https://example.test/hcp/demand",
-    {
+  const expectedHash = createHash("sha256").update(secret).digest("hex");
+  let capturedHeaders: Record<string, string | string[] | undefined> | undefined;
+
+  const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await new Promise<void>((resolve) => wss.once("listening", resolve));
+  const address = wss.address();
+  assert.ok(address && typeof address === "object");
+
+  wss.on("connection", (ws, req) => {
+    capturedHeaders = req.headers;
+    ws.send(JSON.stringify({ generation: 7, pending: true }));
+  });
+
+  try {
+    const source = websocketRunnerDemandSource(`ws://127.0.0.1:${address.port}/ws`, {
       credential_id: "cred-1",
       credential_secret: secret,
       runner_id: "runner-1",
@@ -76,28 +83,30 @@ test("httpPollRunnerDemandSource sends non-minting credential_hash and never raw
       control_plane_url: "https://example.test/hcp/runner",
       issued_at: new Date().toISOString(),
       mcp_proof_secret: "proof-secret",
-    },
-    5,
-    fakeFetch,
-  );
+    });
 
-  const state = await new Promise<{ generation: number; pending: boolean }>((resolve, reject) => {
-    const stop = source.subscribe(
-      (next) => {
-        stop();
-        resolve(next);
-      },
-      () => {
-        stop();
-        reject(new Error("Unexpected unavailable"));
-      },
-    );
-  });
+    const state = await new Promise<{ generation: number; pending: boolean }>((resolve, reject) => {
+      const stop = source.subscribe(
+        (next) => {
+          stop();
+          resolve(next);
+        },
+        () => {
+          stop();
+          reject(new Error("Unexpected unavailable"));
+        },
+      );
+    });
 
-  assert.deepEqual(state, { generation: 7, pending: true });
-  assert.equal(capturedBody?.credential_id, "cred-1");
-  assert.equal(capturedBody?.credential_hash, createHash("sha256").update(secret).digest("hex"));
-  assert.equal("credential_secret" in (capturedBody ?? {}), false);
+    assert.deepEqual(state, { generation: 7, pending: true });
+    assert.equal(capturedHeaders?.["x-hcp-credential-id"], "cred-1");
+    assert.equal(capturedHeaders?.["x-hcp-credential-hash"], expectedHash);
+    assert.equal(capturedHeaders?.["x-hcp-runner-id"], "runner-1");
+    assert.equal(capturedHeaders?.["x-hcp-host-id"], "host-1");
+    assert.equal(JSON.stringify(capturedHeaders).includes(secret), false);
+  } finally {
+    await new Promise<void>((resolve) => wss.close(() => resolve()));
+  }
 });
 
 test("providerSupport respects strict_pinned vs minimum_compatible policy", () => {

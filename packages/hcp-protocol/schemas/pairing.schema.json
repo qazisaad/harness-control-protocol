@@ -306,7 +306,7 @@
           "properties": {
             "transport": {
               "type": "string",
-              "const": "http_poll"
+              "const": "websocket"
             },
             "url": {
               "type": "string",
@@ -316,11 +316,6 @@
               "type": "integer",
               "minimum": 30,
               "maximum": 3600
-            },
-            "poll_interval_seconds": {
-              "type": "integer",
-              "minimum": 5,
-              "maximum": 300
             }
           },
           "required": [

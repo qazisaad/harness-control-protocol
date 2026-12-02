@@ -1,4 +1,4 @@
-import {httpPollRunnerDemandSource, type RunnerDemandSource} from "./runner-demand.js";
+import {websocketRunnerDemandSource, type RunnerDemandSource} from "./runner-demand.js";
 import type {RunnerCredential} from "../pairing/index.js";
 import { AccountUsageReader } from "../accounts/index.js";
 import { WorkspaceManager } from "../workspaces/index.js";
@@ -212,7 +212,7 @@ export class RunnerConnection {
     const connectionToken = typeof authorization === "string" ? authorization : authorization?.connection_token;
     if (typeof authorization === "object" && authorization.demand && this.#demandCredential && !this.#demandSource) {
       this.#idleMs = authorization.demand.idle_seconds * 1000;
-      this.#demandSource = httpPollRunnerDemandSource(authorization.demand.url, this.#demandCredential, authorization.demand.poll_interval_seconds);
+      this.#demandSource = websocketRunnerDemandSource(authorization.demand.url, this.#demandCredential);
       this.#subscribeDemand();
     }
     const socket = new WebSocket(this.#config.control_plane_url, {

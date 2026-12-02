@@ -48,10 +48,9 @@ export const connectionTokenRequestSchema = z.object({
   credential_secret: z.string().min(1).max(256),
 }).strict();
 export const runnerDemandChannelSchema = z.object({
-  transport: z.literal("http_poll"),
+  transport: z.literal("websocket"),
   url: z.string().url(),
   idle_seconds: z.number().int().min(30).max(3600),
-  poll_interval_seconds: z.number().int().min(5).max(300).optional(),
 }).strict();
 export type RunnerDemandChannel = z.infer<typeof runnerDemandChannelSchema>;
 export const connectionTokenResponseSchema = z.object({
