@@ -616,3 +616,126 @@ test("interactive Claude binds outputFormat at open, allows identical schema on 
     await rm(cwd, { recursive: true, force: true });
   }
 });
+
+test("Codex preserves thread/start default reasoningEffort when caller omits reasoningEffort option", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "hcp-codex-default-effort-"));
+  const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  let onNotification: ((message: Record<string, unknown>) => void) | undefined;
+  const observers = new Set<(message: Record<string, unknown>) => void>();
+  const notify = (message: Record<string, unknown>) => {
+    onNotification?.(message);
+    for (const observer of [...observers]) observer(message);
+  };
+  const rpc = {
+    process: { stop: async () => {}, stderr: "" },
+    set onNotification(fn: ((message: Record<string, unknown>) => void) | undefined) { onNotification = fn; },
+    get onNotification() { return onNotification; },
+    set onFailure(_fn: ((error: Error) => void) | undefined) {},
+    setRequestHandler() {},
+    removeRequestHandler() {},
+    observeNotifications(fn: (message: Record<string, unknown>) => void) {
+      observers.add(fn);
+      return () => { observers.delete(fn); };
+    },
+    notify() {},
+    async request(method: string, params: Record<string, unknown>) {
+      calls.push({ method, params });
+      if (method === "initialize") return {};
+      if (method === "config/read") return { config: {} };
+      if (method === "mcpServerStatus/list") return { data: [] };
+      if (method === "thread/start") {
+        return {
+          thread: { id: "thread-1" },
+          sandbox: { type: "readOnly" },
+          approvalPolicy: "never",
+          approvalsReviewer: "user",
+          reasoningEffort: "medium",
+        };
+      }
+      if (method === "thread/settings/update") {
+        queueMicrotask(() => notify({
+          method: "thread/settings/updated",
+          params: {
+            threadId: "thread-1",
+            threadSettings: {
+              model: params.model,
+              effort: params.effort,
+              serviceTier: null,
+              summary: params.summary,
+              collaborationMode: params.collaborationMode,
+              cwd,
+              approvalPolicy: "never",
+              approvalsReviewer: "user",
+              sandboxPolicy: { type: "readOnly" },
+            },
+          },
+        }));
+        return {};
+      }
+      if (method === "turn/start") {
+        queueMicrotask(() => {
+          notify({
+            method: "item/completed",
+            params: { threadId: "thread-1", turnId: "codex-turn-1", item: { id: "msg-1", type: "agentMessage", text: "ok" } },
+          });
+          notify({
+            method: "turn/completed",
+            params: { threadId: "thread-1", turn: { id: "codex-turn-1", status: "completed", error: null } },
+          });
+        });
+        return { turn: { id: "codex-turn-1" } };
+      }
+      throw new Error(`Unexpected RPC method: ${method}`);
+    },
+  };
+  const lease: CodexRuntimeLease = {
+    rpc: rpc as unknown as CodexRpc,
+    initialized: false,
+    usageFresh: true,
+  } as unknown as CodexRuntimeLease;
+  const monitor = new NativeTurnMonitor(NATIVE_TURN_LIMITS, () => {});
+  try {
+    await runRetainedCodexTurn(
+      {
+        startPayload: {
+          session_id: "session-1",
+          workspace_id: "workspace",
+          cwd,
+          driver_kind: "codex",
+          provider_instance_id: "codex-local",
+          sandbox_mode: "read_only",
+          approval_policy: "full_access",
+          model_selection: { model: "gpt-6.1-sol", options: [{ id: "reasoningSummary", value: "detailed" }] },
+          mcp_servers: [],
+        },
+        payload: {
+          session_id: "session-1",
+          turn_id: "turn-1",
+          input: "Explain this repo",
+        },
+        provider: { id: "codex-local", driver_kind: "codex" },
+        session: { session_id: "session-1" },
+        publishContent: true,
+      } as unknown as Parameters<typeof runRetainedCodexTurn>[0],
+      new AbortController().signal,
+      () => {},
+      monitor,
+      lease,
+    );
+    const settingsCall = calls.find(c => c.method === "thread/settings/update");
+    assert.equal(settingsCall?.params.effort, "medium");
+    assert.equal(
+      (settingsCall?.params.collaborationMode as { settings: { reasoning_effort: unknown } }).settings.reasoning_effort,
+      "medium",
+    );
+    const turnCall = calls.find(c => c.method === "turn/start");
+    assert.equal(turnCall?.params.effort, "medium");
+    assert.equal(
+      (turnCall?.params.collaborationMode as { settings: { reasoning_effort: unknown } }).settings.reasoning_effort,
+      "medium",
+    );
+  } finally {
+    monitor.close();
+    await rm(cwd, { recursive: true, force: true });
+  }
+});

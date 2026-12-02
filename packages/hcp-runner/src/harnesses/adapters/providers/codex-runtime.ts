@@ -58,6 +58,7 @@ const startedSchema = z.object({
   }),
   approvalPolicy: codexApprovalPolicySchema,
   approvalsReviewer: z.string().optional(),
+  reasoningEffort: z.string().min(1).max(128).nullable().optional(),
 });
 /** A retained transport belongs to one admitted HCP session, never a process-global pool. */
 export type CodexRuntimeLease = {
@@ -136,7 +137,6 @@ async function executeCodexTurn(input: Parameters<NativeTurn>[0], signal: AbortS
   let observedSelection = selection;
   let context: HarnessContextUsage = unavailableContext(selection, input.payload.action === "compact" ? "compaction_started" : "new_native_request");
   emit({event_type: "context.updated", turn_id: input.payload.turn_id, data: {...context}});
-  const effort = selectedEffort(selection, "codex");
   const rpc = lease?.rpc ?? new CodexRpc(
     input.provider.executable_path ?? "codex",
     input.startPayload.cwd,
@@ -170,6 +170,10 @@ async function executeCodexTurn(input: Parameters<NativeTurn>[0], signal: AbortS
   try {
     const newlyCreatedRoot = !input.mcpContinuation?.native_thread_id && !input.session.native_thread_id && !lease?.started;
     const {started, bridge} = await initializeCodexConversation(input, selection, rpc, lease);
+    // Codex 0.172+ wipes the thread's default reasoningEffort to null whenever
+    // collaborationMode.settings.reasoning_effort is null/omitted. Preserve the
+    // native thread's advertised default effort unless the caller explicitly overrides it.
+    const effort = selectedEffort(selection, "codex") ?? started.reasoningEffort ?? undefined;
     const threadId = started.thread.id;
     const rootUsage = new CodexRootUsage(threadId, lease?.usageFresh ?? newlyCreatedRoot);
     if (lease) lease.usageFresh = false;
