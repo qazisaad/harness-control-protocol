@@ -101,12 +101,15 @@ export class CodexHarnessAdapter implements HarnessAdapter {
   }
   readonly #processSpawner: CliProcessSpawner;
   readonly #probeTimeoutMs: number;
+  readonly #modelDiscoveryTimeoutMs: number;
   readonly #processKillGraceMs: number;
   readonly #turns: NativeTurns;
 
   constructor(options: CodexHarnessAdapterOptions = {}) {
     this.#processSpawner = options.processSpawner ?? spawnProviderCliProcess;
     this.#probeTimeoutMs = options.probeTimeoutMs ?? 5_000;
+    // Model discovery starts the native app-server and reads its entire catalog.
+    this.#modelDiscoveryTimeoutMs = options.probeTimeoutMs ?? 30_000;
     this.#processKillGraceMs = options.processKillGraceMs ?? 1_000;
     this.#turns = new NativeTurns(
       "codex",
@@ -207,15 +210,17 @@ export class CodexHarnessAdapter implements HarnessAdapter {
       models =
         provider.models.length > 0
           ? normalizeProviderModels(provider.models)
-          : await codexModels(provider, this.#probeTimeoutMs);
-    } catch {
+          : await codexModels(provider, this.#modelDiscoveryTimeoutMs);
+    } catch (error: unknown) {
       return {
         provider_instance_id: provider.id,
         driver_kind: "codex",
         installed: true,
         available: false,
         status: "unavailable",
-        message: "Codex native model discovery failed.",
+        message: error instanceof DOMException && error.name === "TimeoutError"
+          ? "Codex app-server did not finish model discovery in time."
+          : "Codex native model discovery failed.",
         models: [],
         execution_capabilities: nativeExecutionCapabilities("codex"),
       };

@@ -26,25 +26,23 @@ export async function codexModels(
   provider: ProviderInstanceConfig,
   timeoutMs: number,
 ): Promise<HarnessModel[]> {
+  const signal = AbortSignal.timeout(timeoutMs);
   const rpc = new CodexRpc(provider.executable_path ?? "codex", process.cwd(), {
     ...process.env,
     ...provider.env,
     ...(provider.home ? { CODEX_HOME: provider.home } : {}),
   });
-  const timer = setTimeout(() => {
-    void rpc.process.stop();
-  }, timeoutMs);
   try {
     await rpc.request("initialize", {
       clientInfo: { name: "hcp-runner", version: "0.0.0" },
       capabilities: {},
-    });
+    }, { signal });
     rpc.notify("initialized");
     const models: HarnessModel[] = [];
     let cursor: string | undefined;
     do {
       const page = pageSchema.parse(
-        await rpc.request("model/list", { ...(cursor ? { cursor } : {}) }),
+        await rpc.request("model/list", { ...(cursor ? { cursor } : {}) }, { signal }),
       );
       for (const model of page.data)
         models.push({
@@ -80,7 +78,6 @@ export async function codexModels(
     } while (cursor);
     return models;
   } finally {
-    clearTimeout(timer);
     await rpc.process.stop();
   }
 }
