@@ -217,6 +217,9 @@ class RunningTurns extends Map<string, string> {
   #notify(): void { for (const listener of this.#listeners) listener(this.size); }
 }
 
+/** The stop reason `close()` gives every session; turns it cancels report `runner_shutdown`. */
+const RUNNER_SHUTDOWN_REASON = "Runner shutdown";
+
 export class HarnessSessionManager {
   #closed = false;
   #closing: Promise<void> | undefined;
@@ -226,7 +229,7 @@ export class HarnessSessionManager {
     for (const startup of this.#startingSessions.values()) startup.cancelled = true;
     this.#closing = this.#serializeWorkspace(async () => {
       try {
-        await Promise.all([...this.#sessions.keys()].map(id => this.#stopSession(id, "Runner shutdown")));
+        await Promise.all([...this.#sessions.keys()].map(id => this.#stopSession(id, RUNNER_SHUTDOWN_REASON)));
       } finally {await this.#adapterRegistry.close();}
     });
     return this.#closing;
@@ -2393,6 +2396,8 @@ export class HarnessSessionManager {
     }
 
     session.cancelRequested = true;
+    // Nobody asked to cancel a turn the runner stops while shutting down; say so to the control plane.
+    const exitReason = reason === RUNNER_SHUTDOWN_REASON ? "runner_shutdown" : "cancel_requested";
     const rootReview = this.#mcpReviews.get(sessionId);
     const graceful = session.nativeWorkOwnerAvailable === true;
     if (graceful) session.nativeWorkStopping = true;
@@ -2402,7 +2407,7 @@ export class HarnessSessionManager {
     if (first && !this.#turnIdsBySession.get(sessionId)?.has(first.turn_id)
         && this.#lastSavedEvent(sessionId)?.event_type !== "turn.cancelled") {
       events.push(this.#event(sessionId, first.turn_id, "turn.cancelled", {
-        status: "cancelled", final_output: {exit_reason: "cancel_requested"},
+        status: "cancelled", final_output: {exit_reason: exitReason},
       }));
     }
     session.nativeWorkOwnerAvailable = false;
@@ -2411,7 +2416,9 @@ export class HarnessSessionManager {
     rootReview?.interrupt();
     events.push(
       ...adapterEvents.map((event: HarnessAdapterEvent): HcpHarnessEventPayload =>
-        this.#event(sessionId, event.turn_id, event.event_type, event.data),
+        this.#event(sessionId, event.turn_id, event.event_type,
+          event.event_type === "turn.cancelled" && exitReason !== "cancel_requested"
+            ? {...event.data, final_output: {...(event.data.final_output as Record<string, unknown> | undefined), exit_reason: exitReason}} : event.data),
       ),
     );
     const pendingWork = Object.values(this.#stateStore.nativeWorkState(sessionId)?.items ?? {}).filter(work => !isNativeWorkTerminal(work.status));

@@ -11,6 +11,7 @@ import { ConnectionOwnership } from "../ownership.js";
 import { writeRunnerCredentials } from "../pairing/index.js";
 import type { ProviderPackageInstaller } from "../provider-setup/index.js";
 import { launchdPlist, serviceName, systemdUnit, type ServiceSpec } from "./definition.js";
+import { SERVICE_STOP_TIMEOUT_SECONDS } from "../host/drain.js";
 import { RunnerServiceError, setupService, installService, serviceStatus, uninstallService, updateRunner, type RunnerServiceContext } from "./index.js";
 import { ServiceUnsupportedPlatformError, parseLaunchdState, parseSystemdState, serviceManager, type ServiceCommandRunner } from "./manager.js";
 import { parseServiceCommand, runServiceCommand, withServiceOperation } from "./cli.js";
@@ -37,6 +38,8 @@ describe("service definitions", () => {
     assert.match(plist, /<key>ProcessType<\/key>\s*<string>Standard<\/string>/);
     assert.match(plist, /<key>StandardErrorPath<\/key>\s*<string>\/Users\/a&amp;b\/\.hcp-runner\/logs\/runner-0123456789abcdef\.log<\/string>/);
     assert.match(plist, /<key>PATH<\/key>\s*<string>\/opt\/homebrew\/bin:\/usr\/bin:\/bin<\/string>/);
+    // launchd must not kill a runner that is still finishing its agent turns.
+    assert.match(plist, new RegExp(`<key>ExitTimeOut</key>\\s*<integer>${SERVICE_STOP_TIMEOUT_SECONDS}</integer>`));
   });
 
   it("validates as a property list where plutil exists", { skip: process.platform !== "darwin" }, async () => {
@@ -52,6 +55,7 @@ describe("service definitions", () => {
     const unit = systemdUnit({ ...spec, name: "hcp-runner-0123456789abcdef", configPath: "/home/u/100%/$HOME/runner.json" });
     assert.match(unit, /^ExecStart="\/opt\/node 22\/bin\/node" "[^"]+index\.js" "run" "--config" "\/home\/u\/100%%\/\$\$HOME\/runner\.json"$/m);
     assert.match(unit, /^Restart=on-failure$/m);
+    assert.match(unit, new RegExp(`^TimeoutStopSec=${SERVICE_STOP_TIMEOUT_SECONDS}$`, "m"));
     assert.match(unit, /^StandardOutput=append:\/Users\/a&b\/\.hcp-runner\/logs\/runner-0123456789abcdef\.log$/m);
     assert.match(unit, /^Environment="PATH=\/opt\/homebrew\/bin:\/usr\/bin:\/bin"$/m);
     assert.match(unit, /^WantedBy=default\.target$/m);
@@ -81,7 +85,7 @@ describe("service definitions", () => {
  * A fake launchd: loading or restarting "starts" the runner from `runtime/current`, which writes its
  * ready marker only for versions in `healthy`. The runtime install, link swap and marker files are real.
  */
-async function fixture(options: { healthy: string[]; paired?: boolean }) {
+async function fixture(options: { healthy: string[]; paired?: boolean; drainMs?: number }) {
   const home = await realpath(await mkdtemp(join(tmpdir(), "hcp-service-")));
   const directory = connectionDirectory(URL, home);
   await mkdir(directory, { recursive: true });
@@ -92,6 +96,8 @@ async function fixture(options: { healthy: string[]; paired?: boolean }) {
 
   const commands: string[] = [];
   const loaded = new Set<string>();
+  // A restarted runner first finishes its agent turns: the old pid keeps running for `drainMs`.
+  let pid = 99;
   const installs: string[] = [];
   const runtimeRoot = join(home, ".hcp-runner", "runtime");
   // Like launchd, start what the loaded definition names; `current` resolves through its link.
@@ -109,10 +115,13 @@ async function fixture(options: { healthy: string[]; paired?: boolean }) {
       return { code: 0, stdout: `hcp-runner ${version} (hcp.v0)\n`, stderr: "" };
     }
     const name = args.at(-1)!.split("/").at(-1)!.replace(/\.plist$/, "");
-    if (args[0] === "print") return loaded.has(name) ? { code: 0, stdout: "\tstate = running\n\tpid = 99\n", stderr: "" } : { code: 113, stdout: "", stderr: "Could not find service" };
+    if (args[0] === "print") return loaded.has(name) ? { code: 0, stdout: `\tstate = running\n\tpid = ${pid}\n`, stderr: "" } : { code: 113, stdout: "", stderr: "Could not find service" };
     if (args[0] === "bootstrap") { loaded.add(name); definitions.set(name, await readFile(args[2]!, "utf8")); await start(name); }
     if (args[0] === "bootout") loaded.delete(name);
-    if (args[0] === "kickstart") await start(name);
+    if (args[0] === "kickstart") {
+      if (options.drainMs) setTimeout(() => { pid += 1; void start(name); }, options.drainMs);
+      else await start(name);
+    }
     if (command === "npm") return { code: 0, stdout: "0.7.0\n", stderr: "" };
     return { code: 0, stdout: "", stderr: "" };
   };
@@ -123,7 +132,7 @@ async function fixture(options: { healthy: string[]; paired?: boolean }) {
   };
   const logs: string[] = [];
   const context: RunnerServiceContext = {
-    home, exec, installer, runnerVersion: "0.6.0", nodePath: process.execPath, path: "/usr/bin:/bin", readyTimeoutMs: 300,
+    home, exec, installer, runnerVersion: "0.6.0", nodePath: process.execPath, path: "/usr/bin:/bin", readyTimeoutMs: 300, stopTimeoutMs: 300,
     manager: serviceManager({ platform: "darwin", home, exec, uid: 501, env: {} }),
     log: message => logs.push(message),
   };
@@ -249,6 +258,18 @@ describe("background service", () => {
       assert.equal(await readlink(join(f.runtimeRoot, "current")), "0.7.0");
       assert.ok(f.commands.includes(`launchctl kickstart -k gui/501/${f.name}`));
       assert.deepEqual((await readdir(f.runtimeRoot)).sort(), ["0.6.0", "0.7.0", "current"]);
+      assert.match(f.logs.join("\n"), /Updated 1 background service\(s\) to HCP 0\.7\.0/);
+    } finally { await f.cleanup(); }
+  });
+
+  it("waits for the previous runner to finish its agent turns instead of rolling the update back", async () => {
+    // The drain outlasts the connect window; only the new process's connect time counts against it.
+    const f = await fixture({ healthy: ["0.6.0", "0.7.0"], drainMs: 900 });
+    try {
+      await installService(f.context, URL);
+      await updateRunner({ ...f.context, stopTimeoutMs: 5_000 }, "0.7.0");
+      assert.equal(await readlink(join(f.runtimeRoot, "current")), "0.7.0");
+      assert.match(f.logs.join("\n"), /Waiting for running agent turns to finish/);
       assert.match(f.logs.join("\n"), /Updated 1 background service\(s\) to HCP 0\.7\.0/);
     } finally { await f.cleanup(); }
   });

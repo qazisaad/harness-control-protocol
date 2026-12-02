@@ -1,5 +1,7 @@
 import { basename, join } from "node:path";
 
+import { SERVICE_STOP_TIMEOUT_SECONDS } from "../host/drain.js";
+
 /** Everything a background service definition contains. All paths are absolute. */
 export type ServiceSpec = {
   /** launchd label or systemd unit name (without `.service`). */
@@ -41,6 +43,7 @@ function xml(value: string): string {
 /**
  * A per-user LaunchAgent. It starts at login and restarts the runner only after a crash
  * (non-zero exit); a clean stop, such as `hcp-runner service uninstall`, stays stopped.
+ * ExitTimeOut lets a stopping runner finish its running agent turns before launchd kills it.
  * Use Standard scheduling because the runner starts latency-sensitive CLI probes
  * and turns in response to user requests, including after an idle wake.
  */
@@ -70,6 +73,8 @@ ${programArguments(spec).map(argument => `    ${string(argument)}`).join("\n")}
     <key>SuccessfulExit</key>
     <false/>
   </dict>
+  <key>ExitTimeOut</key>
+  <integer>${SERVICE_STOP_TIMEOUT_SECONDS}</integer>
   <key>ThrottleInterval</key>
   <integer>10</integer>
   <key>ProcessType</key>
@@ -113,6 +118,7 @@ WorkingDirectory=${systemdPath(spec.workingDirectory)}
 Environment=${systemdWord(`PATH=${spec.path}`, false)}
 Restart=on-failure
 RestartSec=10
+TimeoutStopSec=${SERVICE_STOP_TIMEOUT_SECONDS}
 StandardOutput=append:${systemdPath(spec.logPath)}
 StandardError=append:${systemdPath(spec.logPath)}
 

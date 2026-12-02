@@ -10,6 +10,7 @@ import { runnerLogPath, serviceName } from "./definition.js";
 import { ServiceCommandError, type ServiceCommandRunner, type ServiceManager, type ServiceState } from "./manager.js";
 import { readRunnerReady, type RunnerReady } from "./ready.js";
 import { RUNNER_PACKAGE, RunnerRuntime } from "./runtime.js";
+import { SERVICE_STOP_TIMEOUT_SECONDS } from "../host/drain.js";
 
 export { ServiceUnsupportedPlatformError } from "./manager.js";
 
@@ -30,11 +31,15 @@ export type RunnerServiceContext = {
   /** This CLI's version: the runtime a first install pins. */
   runnerVersion: string;
   readyTimeoutMs?: number;
+  /** How long a stopping runner may keep finishing its agent turns; defaults to the service stop timeout. */
+  stopTimeoutMs?: number;
   log: (message: string) => void;
 };
 
 const READY_TIMEOUT_MS = 90_000;
 const READY_POLL_MS = 500;
+
+const stopTimeoutOf = (context: RunnerServiceContext): number => context.stopTimeoutMs ?? SERVICE_STOP_TIMEOUT_SECONDS * 1000;
 
 type ConnectionService = { directory: string; name: string; logPath: string };
 
@@ -50,11 +55,25 @@ function runtimeOf(context: RunnerServiceContext): RunnerRuntime {
  * Waits until the runner started at or after `since` reports it connected with `version`.
  * Returns the reason it did not, for the user and for rollback.
  */
-async function awaitReady(context: RunnerServiceContext, service: ConnectionService, version: string, since: number): Promise<{ ok: true; ready: RunnerReady } | { ok: false; reason: string }> {
-  const deadline = Date.now() + (context.readyTimeoutMs ?? READY_TIMEOUT_MS);
+async function awaitReady(context: RunnerServiceContext, service: ConnectionService, version: string, since: number, drainingPid?: number): Promise<{ ok: true; ready: RunnerReady } | { ok: false; reason: string }> {
+  const readyTimeout = context.readyTimeoutMs ?? READY_TIMEOUT_MS;
+  let deadline = Date.now() + readyTimeout;
+  const drainDeadline = Date.now() + stopTimeoutOf(context);
+  let reportedDrain = false;
   for (;;) {
     const ready = await readRunnerReady(service.directory);
     if (ready && ready.version === version && Date.parse(ready.connected_at) >= since) return { ok: true, ready };
+    if (drainingPid !== undefined && Date.now() < drainDeadline) {
+      // The previous runner finishes its running agent turns before it exits; the new
+      // version's connect window starts only once it has gone.
+      const state = await context.manager.state(service.name);
+      if (state.kind === "running" && state.pid === drainingPid) {
+        if (!reportedDrain) { context.log("Waiting for running agent turns to finish before the runner restarts …"); reportedDrain = true; }
+        deadline = Date.now() + readyTimeout;
+        await new Promise(resolve => setTimeout(resolve, READY_POLL_MS));
+        continue;
+      }
+    }
     if (Date.now() >= deadline) {
       const state = await context.manager.state(service.name);
       return { ok: false, reason: `HCP ${version} did not connect within ${Math.round((context.readyTimeoutMs ?? READY_TIMEOUT_MS) / 1000)} seconds (service ${describeState(state)}). See ${service.logPath}` };
@@ -136,7 +155,8 @@ async function stopService(context: RunnerServiceContext, service: ConnectionSer
   const state = await context.manager.state(service.name);
   await context.manager.unload(service.name);
   if (state.kind !== "running") return;
-  const deadline = Date.now() + (context.readyTimeoutMs ?? READY_TIMEOUT_MS);
+  // The stopping runner first finishes its running agent turns (bounded by the service stop timeout).
+  const deadline = Date.now() + stopTimeoutOf(context) + (context.readyTimeoutMs ?? READY_TIMEOUT_MS);
   for (;;) {
     const ownership = ConnectionOwnership.acquire(service.directory);
     if (ownership !== "already_running") { ownership.release(); return; }
@@ -191,7 +211,8 @@ export async function serviceStatus(context: RunnerServiceContext, controlPlaneU
 /**
  * Safe update of the background runtime: install the new version beside the current one, prove it
  * starts, switch `current`, restart every service and keep the switch only if each reconnects with
- * the new version. Otherwise switch back and restart. Restarting stops in-flight turns like Ctrl+C.
+ * the new version. Otherwise switch back and restart. A restarting runner first finishes its running
+ * agent turns (see host/drain.ts), so an update never cancels them.
  */
 export async function updateRunner(context: RunnerServiceContext, requestedVersion?: string): Promise<void> {
   const runtime = runtimeOf(context);
@@ -218,6 +239,7 @@ export async function updateRunner(context: RunnerServiceContext, requestedVersi
   const restartAll = async (version: string): Promise<string[]> => {
     const since = Date.now();
     const outcomes = await Promise.all(services.map(async (service): Promise<Outcome> => {
+      const before = await context.manager.state(service.name);
       try {
         if (reload.delete(service.name)) {
           await stopService(context, service);
@@ -228,7 +250,7 @@ export async function updateRunner(context: RunnerServiceContext, requestedVersi
         if (!(error instanceof ServiceCommandError)) throw error;
         return { ok: false, reason: error.message };
       }
-      return awaitReady(context, service, version, since);
+      return awaitReady(context, service, version, since, before.kind === "running" ? before.pid : undefined);
     }));
     return outcomes.flatMap(outcome => outcome.ok ? [] : [outcome.reason]);
   };

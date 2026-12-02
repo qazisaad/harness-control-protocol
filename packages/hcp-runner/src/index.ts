@@ -20,6 +20,7 @@ import { runProvidersCommand } from "./provider-setup/cli.js";
 import { runServiceCommand } from "./service/cli.js";
 import { writeRunnerReady } from "./service/ready.js";
 import { KeepAwake } from "./host/keep-awake.js";
+import { RUNNER_DRAIN_TIMEOUT_MS, drainActiveWork } from "./host/drain.js";
 import { checkControlPlane, httpTestHooks } from "./control-plane-check/index.js";
 import { ALREADY_RUNNING, ConnectionOwnership, acquireStateOwnership, connectionDirectory, type StateOwnership } from "./ownership.js";
 import { createDevelopmentHmacProofSigner } from "./mcp/McpAttachmentClient.js";
@@ -232,16 +233,29 @@ async function runControlPlaneCheck(args: string[]): Promise<number> {
 async function runMachine(configPath: string, connectionDir: string, home: string): Promise<number> {
   let connection: RunnerConnection | undefined;
   let stateOwnership: StateOwnership | undefined;
+  let harnessSessions: HarnessSessionManager | undefined;
   let stopping = false;
+  let forceStop: (() => void) | undefined;
   // One owner of the sleep inhibitor for this process; it follows the running-turn count.
   const keepAwake = new KeepAwake({ log: message => consoleLogger.info(message) });
   let stopKeepAwake: (() => void) | undefined;
   const stop = (): void => {
-    if (stopping) return;
+    // A second signal (Ctrl+C twice, or the service manager's final stop) skips the wait.
+    if (stopping) { forceStop?.(); return; }
     stopping = true;
-    keepAwake.close();
     if (!connection) process.exit(0);
-    void connection.close().then(() => process.exit(0), (error: unknown) => {
+    const open = connection;
+    const forced = new Promise<void>(resolve => { forceStop = resolve; });
+    void (async () => {
+      // A restart must not cancel agent turns mid-flight: keep serving until they finish.
+      if (harnessSessions?.hasActiveWork()) {
+        consoleLogger.info(`Stopping after the running agent work finishes (up to ${RUNNER_DRAIN_TIMEOUT_MS / 60_000} minutes). Press Ctrl+C again to stop now.`);
+        const outcome = await drainActiveWork({ hasActiveWork: () => harnessSessions!.hasActiveWork(), forced });
+        if (outcome !== "idle") consoleLogger.info(outcome === "forced" ? "Stopping now; running agent work is cancelled." : "Agent work is still running after the wait; stopping it now.");
+      }
+      keepAwake.close();
+      await open.close();
+    })().then(() => process.exit(0), (error: unknown) => {
       console.error(error instanceof Error ? error.message : String(error));
       process.exit(1);
     });
@@ -254,7 +268,7 @@ async function runMachine(configPath: string, connectionDir: string, home: strin
     stateOwnership = acquireStateOwnership(statePath);
     const credential: RunnerCredential | undefined = await loadRunnerCredential(config);
     const stateStore = new JsonRunnerStateStore(stateOwnership.path);
-    const harnessSessions = new HarnessSessionManager(config, {
+    harnessSessions = new HarnessSessionManager(config, {
       auditLogger: new JsonlAuditLogger(defaultAuditLogPath(home)),
       stateStore,
       ...(credential ? { mcpProofSigner: createDevelopmentHmacProofSigner(credential.mcp_proof_secret) } : {}),

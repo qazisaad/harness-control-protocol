@@ -2,14 +2,19 @@ import { execFile } from "node:child_process";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 
+import { SERVICE_STOP_TIMEOUT_SECONDS } from "../host/drain.js";
 import { connectionKeyOf, launchdPlist, systemdUnit, type ServiceSpec } from "./definition.js";
 
 export type ServiceCommandResult = { code: number; stdout: string; stderr: string };
 /** Runs one command with an argument array (no shell). The only boundary that touches the OS service manager. */
 export type ServiceCommandRunner = (command: string, args: string[]) => Promise<ServiceCommandResult>;
 
+// `bootout`, `systemctl restart` and `disable --now` block while the stopping runner finishes its
+// running agent turns, so the limit covers the service stop timeout rather than a quick command.
+const SERVICE_COMMAND_TIMEOUT_MS = (SERVICE_STOP_TIMEOUT_SECONDS + 60) * 1000;
+
 export const execServiceCommand: ServiceCommandRunner = (command, args) => new Promise((resolve, reject) => {
-  execFile(command, args, { timeout: 60_000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
+  execFile(command, args, { timeout: SERVICE_COMMAND_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
     if (error && typeof error.code !== "number") { reject(error); return; }
     resolve({ code: error ? Number(error.code) : 0, stdout, stderr });
   });
