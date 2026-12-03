@@ -90,6 +90,18 @@ test("a text turn streams reasoning, text and plan snapshots, and the session ke
     const events = await turn(f, "turn-1", "first");
     assert.deepEqual(events.filter(event => event.event_type === "content.delta").map(event => event.data.delta), ["Hello ", "world:first"]);
     assert.deepEqual(events.filter(event => event.event_type === "reasoning.delta").map(event => event.data.delta), ["thinking"]);
+    const reasoningLifecycle = events
+      .filter(event => ["item.started", "reasoning.delta", "item.completed", "content.delta"].includes(event.event_type))
+      .map(event => event.event_type === "item.started" || event.event_type === "item.completed"
+        ? `${event.event_type}:${String(event.data.item_type)}`
+        : event.event_type);
+    assert.deepEqual(reasoningLifecycle, [
+      "item.started:reasoning",
+      "reasoning.delta",
+      "item.completed:reasoning",
+      "content.delta",
+      "content.delta",
+    ]);
     const plan = events.find(event => event.event_type === "turn.plan.updated")!;
     assert.deepEqual((plan.data.native_plan as {steps: Array<{text: string; status: string}>}).steps.map(step => [step.text, step.status]),
       [["Say hello", "running"], ["Stop", "pending"]]);

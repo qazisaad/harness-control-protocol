@@ -19,7 +19,7 @@ import {claudePermissionMode, claudeRejectsUnapprovedPermissions} from "./claude
 import {claudeElicitation} from "./claude-elicitation.js";
 import {hasInheritedClaudePlugins} from "./claude-inventory.js";
 import {claudeContextCapacity} from "./claude-context.js";
-import {claudeEffortControl, claudeBooleanOptions, confirmClaudeDirectories, confirmClaudeModel} from "./claude-effort.js";
+import {CLAUDE_THINKING_OPTIONS, claudeEffortControl, claudeBooleanOptions, confirmClaudeDirectories, confirmClaudeModel} from "./claude-effort.js";
 import {claudeResultSchema, type ClaudeQueryFactory} from "./claude-runtime.js";
 import {NativeProcess} from "./native-process.js";
 import {adapterMcpServers, assertCliMcpAttachmentProxied, nativeInstructions} from "./shared.js";
@@ -454,7 +454,7 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
       // servers through the dynamic control, with readback, before offering input.
       ...claudeSandboxOptions(this.start.payload),
       ...claudeToolSelectionOptions(this.start.payload.tool_selection),
-      includePartialMessages: true, thinking: {type: "adaptive", display: "summarized"}, strictMcpConfig: true, mcpServers: {}, permissionMode: this.#permissionMode(this.#mode!),
+      includePartialMessages: true, thinking: CLAUDE_THINKING_OPTIONS, strictMcpConfig: true, mcpServers: {}, permissionMode: this.#permissionMode(this.#mode!),
       allowDangerouslySkipPermissions: this.#allowsBypass,
       onElicitation: claudeElicitation(() => {
         if (!this.#initialized || this.#lost) return undefined;

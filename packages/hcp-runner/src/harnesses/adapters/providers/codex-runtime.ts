@@ -214,6 +214,7 @@ async function executeCodexTurn(input: Parameters<NativeTurn>[0], signal: AbortS
     });
     let finalText: string | undefined;
     let completedPlan = false;
+    const lastReasoningSummaryIndex = new Map<string, number>();
     let lastCompletedOutput: HarnessTurnFinalOutput | undefined;
     let usage: HarnessUsageSnapshot | undefined;
     let settled = false;
@@ -292,7 +293,20 @@ async function executeCodexTurn(input: Parameters<NativeTurn>[0], signal: AbortS
           (nativeTurnId && event.turnId !== nativeTurnId)
         )
           return;
-        for (const delta of textChunks(event.delta)) emit({
+        let deltaText = event.delta;
+        if (
+          message.method === "item/reasoning/summaryTextDelta" &&
+          event.itemId &&
+          event.summaryIndex !== undefined &&
+          deltaText.length > 0
+        ) {
+          const previousIndex = lastReasoningSummaryIndex.get(event.itemId);
+          if (previousIndex !== undefined && event.summaryIndex > previousIndex && !deltaText.startsWith("\n")) {
+            deltaText = `\n\n${deltaText}`;
+          }
+          lastReasoningSummaryIndex.set(event.itemId, event.summaryIndex);
+        }
+        for (const delta of textChunks(deltaText)) emit({
           event_type:
             message.method === "item/agentMessage/delta"
               ? "content.delta"

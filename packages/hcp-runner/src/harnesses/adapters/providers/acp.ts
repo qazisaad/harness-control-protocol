@@ -22,7 +22,7 @@ import {
   type AcpAgentProfile,
   type AcpDeadlines,
 } from "./acp-connection.js";
-import {retainedContent, retainedFinalText} from "./content-projection.js";
+import {retainedContent, retainedFinalText, textChunks} from "./content-projection.js";
 import {nativeExecutionCapabilities, NativeTurns} from "./native-turn.js";
 import type {NativeTurnLimits, NativeTurnMonitor} from "./native-turn-monitor.js";
 import {nativePlanObservation} from "./native-plan.js";
@@ -358,6 +358,20 @@ export class AcpHarnessAdapter implements HarnessAdapter {
     const toolKinds = new Map<string, ToolKind | undefined>();
     const selection = input.payload.model_selection ?? input.startPayload.model_selection;
     let text = "";
+    let activeReasoningItemId: string | undefined;
+    let reasoningItemSeq = 0;
+    const ensureReasoningStarted = (): string => {
+      if (activeReasoningItemId) return activeReasoningItemId;
+      activeReasoningItemId = `${turnId}:reasoning:${++reasoningItemSeq}`;
+      emit({event_type: "item.started", turn_id: turnId, data: {item_id: activeReasoningItemId, item_type: "reasoning", status: "running"}});
+      return activeReasoningItemId;
+    };
+    const closeReasoning = (): void => {
+      if (!activeReasoningItemId) return;
+      const itemId = activeReasoningItemId;
+      activeReasoningItemId = undefined;
+      emit({event_type: "item.completed", turn_id: turnId, data: {item_id: itemId, item_type: "reasoning", status: "completed"}});
+    };
     // Only what the agent reports: no usage frame means no usage or context claim.
     let context: HarnessContextUsage | undefined;
     const fail = (message: string): void => {void session.connection.retire(new HarnessAdapterError("acp_protocol_error", message));};
@@ -370,12 +384,21 @@ export class AcpHarnessAdapter implements HarnessAdapter {
             if (!content.success) return fail(`The ACP agent sent a malformed ${update.sessionUpdate}.`);
             // Non-text blocks (images, resources) have no HCP text event; they still count as activity.
             if (content.data.content.type !== "text" || content.data.content.text === undefined) return monitor.activity();
-            if (update.sessionUpdate === "agent_message_chunk") text += content.data.content.text;
-            return emit({event_type: update.sessionUpdate === "agent_message_chunk" ? "content.delta" : "reasoning.delta", turn_id: turnId,
-              data: {delta: content.data.content.text}});
+            if (update.sessionUpdate === "agent_message_chunk") {
+              closeReasoning();
+              text += content.data.content.text;
+              for (const delta of textChunks(content.data.content.text))
+                emit({event_type: "content.delta", turn_id: turnId, data: {delta}});
+              return;
+            }
+            const itemId = ensureReasoningStarted();
+            for (const delta of textChunks(content.data.content.text))
+              emit({event_type: "reasoning.delta", turn_id: turnId, data: {item_id: itemId, delta}});
+            return;
           }
           case "tool_call":
           case "tool_call_update": {
+            closeReasoning();
             const call = toolCallSchema.safeParse(update);
             if (!call.success) return fail(`The ACP agent sent a malformed ${update.sessionUpdate}.`);
             const {toolCallId: id, status, kind, title, rawInput, rawOutput, content, locations} = call.data;
@@ -456,8 +479,10 @@ export class AcpHarnessAdapter implements HarnessAdapter {
       const {stopReason, usage: reported} = promptResultSchema.parse(await prompt.result);
       const usage = reported ? acpPromptUsage(reported) : undefined;
       if (usage) emit({event_type: "usage.updated", turn_id: turnId, data: {...usage}});
-      if (stopReason === "end_turn")
+      if (stopReason === "end_turn") {
+        closeReasoning();
         return {...retainedFinalText(text, input.publishContent), ...(context ? {context} : {}), ...(usage ? {usage} : {})};
+      }
       throw new HarnessAdapterError(`acp_stop_${stopReason}`, {
         max_tokens: "The ACP agent stopped at its output token limit.",
         max_turn_requests: "The ACP agent stopped at its limit of model requests for one turn.",

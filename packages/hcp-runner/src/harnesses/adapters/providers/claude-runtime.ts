@@ -17,6 +17,7 @@ import { NativeProcess } from "./native-process.js";
 import { randomUUID } from "node:crypto";
 import {realpath} from "node:fs/promises";
 import { NativeInteractions } from "../../native-interactions.js";
+import {CLAUDE_THINKING_OPTIONS} from "./claude-effort.js";
 import {claudePermissions} from "./claude-permissions.js";
 import {claudeElicitation} from "./claude-elicitation.js";
 import {hasInheritedClaudePlugins} from "./claude-inventory.js";
@@ -132,7 +133,7 @@ export function createClaudeTurn(
           persistSession: true,
           ...(resume ? {resume} : {sessionId: nativeId}),
           includePartialMessages: true,
-          thinking: {type: "adaptive", display: "summarized"},
+          thinking: CLAUDE_THINKING_OPTIONS,
           strictMcpConfig: true,
           mcpServers,
           permissionMode,

@@ -3,6 +3,13 @@ import type {Query} from "@anthropic-ai/claude-agent-sdk";
 import type {HarnessModelSelection} from "@harness-control/protocol";
 import {HarnessAdapterError} from "../types.js";
 
+/**
+ * Claude 4.7+/5 omits thinking text by default unless `display: "summarized"` is requested
+ * at session start. Session-scoped `applyFlagSettings({ alwaysThinkingEnabled: false })`
+ * still honors explicit `thinking: false` opt-outs cleanly.
+ */
+export const CLAUDE_THINKING_OPTIONS = {type: "adaptive", display: "summarized"} as const;
+
 type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 type BooleanOptions = {thinking?: boolean; ultracode?: boolean; fastMode?: boolean};
 type Control = {applyFlagSettings(settings: {effortLevel: Effort | null; alwaysThinkingEnabled?: boolean | null; ultracode?: boolean | null; fastMode?: boolean | null}): Promise<void>; getSettings(): Promise<unknown>;

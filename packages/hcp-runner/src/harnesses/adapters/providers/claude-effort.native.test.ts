@@ -4,7 +4,7 @@ import {query} from "@anthropic-ai/claude-agent-sdk";
 import {mkdtemp, realpath} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {claudeEffortControl} from "./claude-effort.js";
+import {CLAUDE_THINKING_OPTIONS, claudeEffortControl} from "./claude-effort.js";
 
 test("installed Claude confirms thinking and ultracode opt-out without any model prompt", {
   skip: process.env.HCP_NATIVE_CLAUDE_OPTIONS !== "1", timeout: 25_000,
@@ -15,7 +15,7 @@ test("installed Claude confirms thinking and ultracode opt-out without any model
   const abortController = new AbortController();
   const timer = setTimeout(() => abortController.abort(), 20_000);
   const stream = query({prompt, options: {cwd, abortController, settingSources: [], settings: {disableAllHooks: true},
-    strictMcpConfig: true, mcpServers: {}, persistSession: false,
+    thinking: CLAUDE_THINKING_OPTIONS, strictMcpConfig: true, mcpServers: {}, persistSession: false,
     pathToClaudeCodeExecutable: process.env.HCP_LIVE_CLAUDE_EXECUTABLE ?? "/tmp/hcp-native-acceptance-tools/node_modules/.bin/claude"}});
   const observed: string[] = [];
   const pump = (async () => {for await (const message of stream) observed.push(message.type);})();

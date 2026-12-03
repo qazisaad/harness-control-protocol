@@ -26,6 +26,7 @@ const complete = text => {
  notify('item/started', {...binding(),item:{id:'reasoning',type:'reasoning',summary:[],content:[]}});
  notify('item/started', {...binding(),item:{id:'user',type:'userMessage',content:[{type:'text',text:'Native request'}]}});
  notify('item/reasoning/summaryTextDelta', {...binding(),itemId:'reasoning',summaryIndex:0,delta:'Summary preview'});
+ notify('item/reasoning/summaryTextDelta', {...binding(),itemId:'reasoning',summaryIndex:1,delta:'Next summary'});
  notify('item/reasoning/textDelta', {...binding(),itemId:'reasoning',contentIndex:0,delta:'Content preview'});
  notify('item/reasoning/textDelta', {...binding(),threadId:'foreign',itemId:'reasoning',contentIndex:0,delta:'Foreign'});
  notify('item/completed', {...binding(),item:{id:'reasoning',type:'reasoning',summary:['Authoritative summary'],content:['Authoritative content']}});
@@ -96,6 +97,7 @@ test("native reasoning summary/content segments and authoritative completion rem
     for (const event of events) hcpHarnessEventPayloadSchema.parse(event);
     assert.deepEqual(events.filter(event => event.event_type === "reasoning.delta").map(event => event.data), [
       {delta: "Summary preview", item_id: "reasoning", native_execution_reference: "reasoning", stream_kind: "reasoning_summary", native_segment: {kind: "summary", index: 0}},
+      {delta: "\n\nNext summary", item_id: "reasoning", native_execution_reference: "reasoning", stream_kind: "reasoning_summary", native_segment: {kind: "summary", index: 1}},
       {delta: "Content preview", item_id: "reasoning", native_execution_reference: "reasoning", stream_kind: "reasoning_content", native_segment: {kind: "content", index: 0}},
     ]);
     const completed = events.find(event => event.event_type === "item.completed" && (event.data as {item_id: string}).item_id === "reasoning");
