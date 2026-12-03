@@ -506,6 +506,7 @@ for (const [label, result] of Object.entries({
         assert.deepEqual(options.mcpServers, {});
         assert.deepEqual(options.settingSources, []);
         assert.equal(options.includePartialMessages, true);
+        assert.deepEqual(options.thinking, { type: "adaptive", display: "summarized" });
         assert.equal(options.effort, "high");
         assert.equal(options.persistSession, true);
       }),

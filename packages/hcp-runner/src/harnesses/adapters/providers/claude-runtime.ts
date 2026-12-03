@@ -132,6 +132,7 @@ export function createClaudeTurn(
           persistSession: true,
           ...(resume ? {resume} : {sessionId: nativeId}),
           includePartialMessages: true,
+          thinking: {type: "adaptive", display: "summarized"},
           strictMcpConfig: true,
           mcpServers,
           permissionMode,

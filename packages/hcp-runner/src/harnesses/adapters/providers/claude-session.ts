@@ -454,7 +454,7 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
       // servers through the dynamic control, with readback, before offering input.
       ...claudeSandboxOptions(this.start.payload),
       ...claudeToolSelectionOptions(this.start.payload.tool_selection),
-      includePartialMessages: true, strictMcpConfig: true, mcpServers: {}, permissionMode: this.#permissionMode(this.#mode!),
+      includePartialMessages: true, thinking: {type: "adaptive", display: "summarized"}, strictMcpConfig: true, mcpServers: {}, permissionMode: this.#permissionMode(this.#mode!),
       allowDangerouslySkipPermissions: this.#allowsBypass,
       onElicitation: claudeElicitation(() => {
         if (!this.#initialized || this.#lost) return undefined;
