@@ -6,7 +6,7 @@ import type { ProviderInstanceConfig } from "../../config/index.js";
 import type { ProviderDriverStatus } from "../../host/provider-registry.js";
 import type { NativeConversation } from "../../state/index.js";
 import type { HcpConversationRequestPayload, HcpConversationResultPayload } from "@harness-control/protocol";
-import type {HarnessContentReference} from "@harness-control/protocol";
+import type {HarnessContentReference, HarnessInstructionPlacement} from "@harness-control/protocol";
 
 export type HarnessConversationOperation = Exclude<HcpConversationRequestPayload["operation"]["kind"], "retire" | "steer" | "content" | "work" | "input_file" | "feedback" | "goal" | "policy">;
 
@@ -207,7 +207,8 @@ export type HarnessAdapter = {
   cancelNativeWork?(input: {commandId: string; sessionId: string; work: import("@harness-control/protocol").HarnessNativeWorkRecord;
     provider: ProviderInstanceConfig; startPayload: HcpSessionStartPayload; signal: AbortSignal}): Promise<void>;
   readonly sessionEvents?: true;
-  readonly instructionRoles?: readonly ("system" | "developer")[];
+  /** Instruction placements this adapter delivers natively; omission rejects every instruction. */
+  readonly instructionPlacements?: readonly HarnessInstructionPlacement[];
   readonly configurationInheritance?: import("@harness-control/protocol").HarnessConfigurationInheritance;
   readonly configurationInheritanceOptions?: readonly import("@harness-control/protocol").HarnessConfigurationInheritance[];
   readonly driverKind: string;

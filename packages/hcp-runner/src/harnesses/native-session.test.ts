@@ -125,23 +125,25 @@ test("a successful native plan-only result completes without manufacturing an as
   } finally {await manager.close();await f.cleanup();}
 });
 
-test("native instruction roles reach Codex start/resume and changed instructions cannot reuse a binding", {timeout: 10_000}, async () => {
+test("replace instructions reach Codex base instructions on start/resume and changed instructions cannot reuse a binding", {timeout: 10_000}, async () => {
   const f = await fixture();
   let manager = f.manager();
-  const instructions = {system: "Application system instructions", developer: "Application developer instructions"};
+  const instructions = {text: "Application system instructions", placement: "replace"} as const;
   try {
     const start = {...f.payload("first", "followup", false), instructions};
     await manager.startSession(start); await manager.sendFirstTurn(start, () => {}); await manager.stopSession("first", "idle");
     manager = f.manager();
     const resume = {...f.payload("second", "followup", true), instructions};
-    await assert.rejects(manager.startSession({...resume, session_id: "changed", instructions: {...instructions, developer: "Changed"}}),
+    await assert.rejects(manager.startSession({...resume, session_id: "changed", instructions: {...instructions, text: "Changed"}}),
+      {code: "native_configuration_transition_binding"});
+    await assert.rejects(manager.startSession({...resume, session_id: "moved", instructions: {...instructions, placement: "append"}}),
       {code: "native_configuration_transition_binding"});
     await manager.startSession(resume); await manager.sendFirstTurn(resume, () => {}); await manager.stopSession("second", "done");
     const requests = (await f.requests()).filter(request => ["thread/start", "thread/resume"].includes(request.method));
     assert.equal(requests.length, 2);
     for (const request of requests) {
-      assert.equal(request.params.baseInstructions, instructions.system);
-      assert.equal(request.params.developerInstructions, instructions.developer);
+      assert.equal(request.params.baseInstructions, instructions.text);
+      assert.equal(request.params.developerInstructions, "");
     }
   } finally {for (const id of ["first", "second"]) if (manager.activeSessionCount()) await manager.stopSession(id, "cleanup"); await f.cleanup();}
 });

@@ -364,7 +364,8 @@ export type HarnessExecutionCapabilities = {
   context_usage?: boolean;
   native_work?: boolean;
   session_events?: boolean;
-  instruction_roles?: Array<"system" | "developer">;
+  /** Instruction placements the adapter can deliver; omission means the adapter accepts no instructions. */
+  instruction_placements?: HarnessInstructionPlacement[];
   configuration_inheritance?: HarnessConfigurationInheritance;
   /** Additional supported combinations; omission preserves the declared default behavior. */
   configuration_inheritance_options?: HarnessConfigurationInheritance[];
@@ -462,9 +463,21 @@ export const harnessConfigurationInheritanceSchema = z.object({user_settings: z.
   hooks: z.boolean().optional(), mcp_servers: z.boolean().optional(), plugins: z.boolean().optional()}).strict();
 export type HarnessConfigurationInheritance = z.infer<typeof harnessConfigurationInheritanceSchema>;
 
-/** Explicit native instruction roles; base prompt replacement or extension follows the documented driver contract. */
-export const harnessInstructionsSchema = z.object({system: z.string().min(1).max(64 * 1024).optional(),
-  developer: z.string().min(1).max(64 * 1024).optional()}).strict();
+/**
+ * Where application instructions go relative to the harness's own native base prompt.
+ * - `append`: the text is delivered in addition to the harness's native base prompt, which stays in effect.
+ * - `replace`: the text becomes the entire native base/system prompt; the harness's built-in prompt is removed.
+ */
+export const HARNESS_INSTRUCTION_PLACEMENTS = ["append", "replace"] as const;
+export const harnessInstructionPlacementSchema = z.enum(HARNESS_INSTRUCTION_PLACEMENTS);
+export type HarnessInstructionPlacement = z.infer<typeof harnessInstructionPlacementSchema>;
+
+/**
+ * Application instructions for a native session, separate from user task input. `placement` must be one of the
+ * provider's advertised `execution_capabilities.instruction_placements`; the runner rejects any other placement.
+ */
+export const harnessInstructionsSchema = z.object({text: z.string().min(1).max(128 * 1024),
+  placement: harnessInstructionPlacementSchema}).strict();
 export type HarnessInstructions = z.infer<typeof harnessInstructionsSchema>;
 
 export type HarnessProviderSnapshot = {
@@ -638,7 +651,7 @@ export type HcpSessionStartPayload = {
   policy_control_authority?: HarnessNativePolicyControlAuthority;
   conversation_transition?: {transition_id: string; expected_history_hash: string; change?: "policy" | "mcp_catalog"};
   execution_profile?: string;
-  instructions?: HarnessInstructions | string;
+  instructions?: HarnessInstructions;
   configuration_inheritance?: HarnessConfigurationInheritance;
   session_id: string;
   workspace_id: string;
@@ -1357,7 +1370,9 @@ export const harnessProviderSnapshotSchema = z
       context_usage: z.boolean().optional(),
       portable_history: z.boolean().optional(),
       session_events: z.boolean().optional(),
-      instruction_roles: z.array(z.enum(["system", "developer"])).optional(),
+      instruction_placements: z.array(harnessInstructionPlacementSchema).min(1).max(2)
+        .refine(placements => new Set(placements).size === placements.length, "Instruction placements must be unique.")
+        .meta({uniqueItems: true}).optional(),
       configuration_inheritance_options: z.array(harnessConfigurationInheritanceSchema).min(1).max(16).optional(),
       configuration_inheritance: harnessConfigurationInheritanceSchema.optional(),
       streaming: z.boolean(),
@@ -1706,7 +1721,7 @@ export const hcpSessionStartPayloadSchema = z
     policy_control_authority: harnessNativePolicyControlAuthoritySchema.optional(),
     conversation_transition: z.object({transition_id: z.string().min(1).max(512), expected_history_hash: z.string().regex(/^[a-f0-9]{64}$/),
       change: z.enum(["policy", "mcp_catalog"]).optional()}).strict().optional(),
-    instructions: z.union([harnessInstructionsSchema, z.string().max(128 * 1024)]).optional(),
+    instructions: harnessInstructionsSchema.optional(),
     execution_profile: harnessExecutionProfileIdSchema.optional(),
     configuration_inheritance: harnessConfigurationInheritanceSchema.optional(),
     session_id: nonEmptyStringSchema,

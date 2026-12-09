@@ -7704,15 +7704,18 @@
                       "session_events": {
                         "type": "boolean"
                       },
-                      "instruction_roles": {
+                      "instruction_placements": {
+                        "minItems": 1,
+                        "maxItems": 2,
                         "type": "array",
                         "items": {
                           "type": "string",
                           "enum": [
-                            "system",
-                            "developer"
+                            "append",
+                            "replace"
                           ]
-                        }
+                        },
+                        "uniqueItems": true
                       },
                       "configuration_inheritance_options": {
                         "minItems": 1,
@@ -8728,28 +8731,26 @@
               "additionalProperties": false
             },
             "instructions": {
-              "anyOf": [
-                {
-                  "type": "object",
-                  "properties": {
-                    "system": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 65536
-                    },
-                    "developer": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 65536
-                    }
-                  },
-                  "additionalProperties": false
-                },
-                {
+              "type": "object",
+              "properties": {
+                "text": {
                   "type": "string",
+                  "minLength": 1,
                   "maxLength": 131072
+                },
+                "placement": {
+                  "type": "string",
+                  "enum": [
+                    "append",
+                    "replace"
+                  ]
                 }
-              ]
+              },
+              "required": [
+                "text",
+                "placement"
+              ],
+              "additionalProperties": false
             },
             "execution_profile": {
               "type": "string",

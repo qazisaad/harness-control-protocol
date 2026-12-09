@@ -41,7 +41,7 @@ export class ControlHarnessAdapter implements HarnessAdapter {
   }
   readonly observations = new Map<string, NonNullable<HarnessAdapterStartInput["emitSessionEvent"]>>();
   readonly workStatus = new Map<string, string>();
-  readonly instructionRoles = ["system"] as const;
+  readonly instructionPlacements = ["append"] as const;
   instructionsSeen: HarnessInstructions | undefined;
   readonly configurationInheritance = {user_settings: false, project_settings: false, hooks: false, mcp_servers: false, plugins: false};
   readonly conversationOperations = ["read", "rollback", "fork", "inject"] as const;
@@ -54,7 +54,7 @@ export class ControlHarnessAdapter implements HarnessAdapter {
       status: "ready" as const, models: [{id: "fixture", label: "Fixture", capabilities: {option_descriptors: []}}],
       execution_capabilities: {streaming: true, multi_turn: true, session_continuation: true, native_history: true,
         live_history_read: true, native_history_injection: true,
-        instruction_roles: [...this.instructionRoles],
+        instruction_placements: [...this.instructionPlacements],
         session_events: true,
         execution_profiles: this.executionProfiles,
         native_work: true,
@@ -65,14 +65,10 @@ export class ControlHarnessAdapter implements HarnessAdapter {
         approval_policies: ["full_access" as const, "ask" as const, "auto_edits" as const], sandbox_modes: ["read_only" as const]}};
   }
   async validateStart({payload}: HarnessAdapterStartInput) {
-    if (typeof payload.instructions === "string")
-      throw new HarnessAdapterError("instructions_unsupported", "Fixture requires explicit instruction roles.");
     if (payload.sandbox_mode !== "read_only" || payload.model_selection.model !== "fixture")
       throw new HarnessAdapterError("unsupported_configuration", "Use the advertised fixture profile.");
   }
   async startSession(input: HarnessAdapterStartInput) {
-    if (typeof input.payload.instructions === "string")
-      throw new HarnessAdapterError("instructions_unsupported", "Fixture requires explicit instruction roles.");
     this.mcpNames.set(input.payload.session_id, new Set(input.payload.mcp_servers.map(server => server.name)));
     this.instructionsSeen = input.payload.instructions;
     this.observations.set(input.payload.session_id, input.emitSessionEvent!);

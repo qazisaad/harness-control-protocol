@@ -39,7 +39,7 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
   assert.ok(provider);
   const registry = createDefaultHarnessAdapterRegistry();
   try {
-    for (const [index, instructions] of ["Focus on security", "Updated instructions", undefined].entries()) {
+    for (const [index, instructions] of [{text: "Focus on security", placement: "append"}, {text: "Updated instructions", placement: "replace"}, undefined].entries()) {
       const startPayload = hcpSessionStartPayloadSchema.parse({session_id: `session-${index}`, workspace_id: "repo", provider_instance_id: "codex",
         driver_kind: "codex", cwd, sandbox_mode: "read_only", approval_policy: "full_access", continue_session: index > 0,
         ...(index > 0 ? {continuation_group_key: "chat"} : {}), ...(instructions !== undefined ? {instructions} : {}), model_selection: {model: "test"}, mcp_servers: []}) as HcpSessionStartPayload;
@@ -51,7 +51,9 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
   } finally { await registry.close(); }
   const calls = (await readFile(record, "utf8")).trim().split("\n").map(line => JSON.parse(line));
   const starts = calls.filter(call => ["thread/start", "thread/resume"].includes(call.method));
-  assert.deepEqual(starts.map(call => call.params.developerInstructions), ["Focus on security", "Updated instructions", ""]);
+  // append -> developer instructions on the untouched base; replace -> base instructions; absent -> cleared developer instructions.
+  assert.deepEqual(starts.map(call => call.params.developerInstructions), ["Focus on security", "", ""]);
+  assert.deepEqual(starts.map(call => call.params.baseInstructions), [undefined, "Updated instructions", undefined]);
   assert.deepEqual(starts.map(call => call.method), ["thread/start", "thread/resume", "thread/resume"]);
   assert.ok(starts.every(call => call.params.config.mcp_servers.personal.enabled === false));
   assert.ok(calls.filter(call => call.method === "turn/start").every(call => call.params.input[0].text === "Review this code"));

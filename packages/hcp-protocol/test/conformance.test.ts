@@ -90,8 +90,8 @@ test("conformance fixture corpus validates expected valid and invalid messages",
   });
 
   assert.equal(result.ok, true);
-  assert.equal(result.validCount, 133);
-  assert.equal(result.invalidCount, 148);
+  assert.equal(result.validCount, 134);
+  assert.equal(result.invalidCount, 150);
 });
 
 test("JSON Schema validates the conformance fixture corpus", async () => {
@@ -147,7 +147,7 @@ test("conformance CLI validates fixture roots and direct files", async () => {
   const invalidFileResult = await runConformanceCli([join(invalidFixtureDir, "unknown-payload-field.json")]);
 
   assert.equal(fixtureResult.exitCode, 0);
-  assert.match(fixtureResult.output, /281 cases checked/);
+  assert.match(fixtureResult.output, /284 cases checked/);
   assert.equal(invalidFileResult.exitCode, 1);
   assert.match(invalidFileResult.output, /unknown-payload-field\.json/);
 });
@@ -164,7 +164,7 @@ test("conformance bin wrapper executes successfully", () => {
   );
 
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /281 cases checked/);
+  assert.match(result.stdout, /284 cases checked/);
 });
 
 test("committed JSON Schema is generated from the protocol source", async () => {

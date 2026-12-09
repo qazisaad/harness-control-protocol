@@ -48,7 +48,7 @@ try {
     model_selection: {model: "fixture"}, approval_policy: "full_access", sandbox_mode: "read_only", sandbox_options: {network_access: false}, continue_session: false,
     execution_profile: "interactive",
     continuation_group_key: "conversation", mcp_servers: [],
-    instructions: {system: "Application instructions"},
+    instructions: {text: "Application instructions", placement: "append"},
     configuration_inheritance: {user_settings: false, project_settings: false, hooks: false, mcp_servers: false, plugins: false}};
   await peer.startSession(start);
   assert.deepEqual(events.find(event => event.event_type === "session.configured").data.native_policy_readback.sandbox_options, start.sandbox_options);
@@ -216,7 +216,7 @@ try {
   assert.equal(prepared.data.source, "app"); assert.equal(prepared.data.delivery, "prompt_context"); assert.equal(prepared.data.message_count, 2);
   const contextualText = events.find(event => event.turn_id === "context-turn" && event.event_type === "turn.completed").data.final_output.final_text;
   assert.ok(contextualText.includes(JSON.stringify(suppliedContext.messages)));
-  assert.equal(adapter.instructionsSeen.system, start.instructions.system);
+  assert.deepEqual(adapter.instructionsSeen, start.instructions);
   await peer.stopSession({session_id: "context"}); await peer.retireConversation("context");
   console.log("Public SDK prompt context, app provenance and original instruction authority passed");
   const policySource = {...start, session_id: "policy-source", continuation_group_key: "policy-conversation"};

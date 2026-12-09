@@ -62,7 +62,7 @@ import {
   cliMcpServerConfigName,
   normalizeProviderModels,
   validateConfigurationInheritance,
-  validateInstructionRoles,
+  validateInstructionPlacement,
 } from "./shared.js";
 
 const DEFAULT_PROBE_TIMEOUT_MS = 15_000;
@@ -80,7 +80,7 @@ const executionProfiles = [
 ] as const;
 
 const executionCapabilities: HarnessExecutionCapabilities = {
-  instruction_roles: ["system"],
+  instruction_placements: ["append"],
   configuration_inheritance: {user_settings: true, project_settings: true, hooks: true, mcp_servers: true, plugins: true},
   file_inputs: {delivery: ["file_context"], max_bytes: 50 * 1024 * 1024, max_files: 100},
     owned_image_inputs: {max_bytes: HARNESS_OWNED_IMAGE_MAX_BYTES, max_images: HARNESS_OWNED_IMAGE_MAX_COUNT,
@@ -228,7 +228,7 @@ export class OpenCodeHarnessAdapter implements HarnessAdapter {
   readonly durableMcpContinuation = true;
   readonly sessionEvents = true;
   readonly executionProfiles = executionProfiles;
-  readonly instructionRoles = ["system"] as const;
+  readonly instructionPlacements = ["append"] as const;
   readonly portableHistory = true;
   readonly liveHistoryRead = true;
   readonly configurationInheritance = executionCapabilities.configuration_inheritance!;
@@ -296,7 +296,7 @@ export class OpenCodeHarnessAdapter implements HarnessAdapter {
       throw new HarnessAdapterError("native_approval_review_unsupported", "OpenCode does not declare native automatic approval review.");
     if (this.#closed) throw new HarnessAdapterError("runner_closed", "OpenCode runtime owner is closed.");
     validateConfigurationInheritance(input.payload, this.configurationInheritance, this.configurationInheritanceOptions);
-    validateInstructionRoles(input.payload, this.instructionRoles);
+    validateInstructionPlacement(input.payload, this.instructionPlacements);
     if (input.payload.conversation_transition && (input.payload.execution_profile !== "interactive"
       || Object.entries(controlledOpenCodeInheritance).some(([key, value]) => input.payload.configuration_inheritance?.[key as keyof typeof controlledOpenCodeInheritance] !== value)))
       throw new HarnessAdapterError("native_configuration_transition_unsupported", "Idle policy replacement requires the explicitly controlled interactive configuration owner.");
@@ -462,7 +462,8 @@ export class OpenCodeHarnessAdapter implements HarnessAdapter {
         ...(runtime.sessionPermissions && !runtime.confirmedApprovalOptions ? {allowSessionPermissions: true} : {}),
         input: input.payload.input,
         model: input.payload.model_selection?.model ?? input.startPayload.model_selection.model,
-        ...(typeof input.startPayload.instructions !== "string" && input.startPayload.instructions?.system ? {systemInstructions: input.startPayload.instructions.system} : {}),
+        // Start validation admits only `append`; OpenCode's native system field appends to the agent's base prompt.
+        ...(input.startPayload.instructions ? {systemInstructions: input.startPayload.instructions.text} : {}),
         emitEvent: emit, signal, interactions,
         onUsage: value => {usage = value; emit({event_type: "usage.updated", turn_id: input.payload.turn_id, data: {...value}});},
         modelSelection: selection,

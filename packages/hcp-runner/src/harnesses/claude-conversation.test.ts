@@ -59,7 +59,7 @@ for (const kind of ["approval", "file-read", "other", "question", "steer"] as co
   const start = (id: string, resume: boolean): HcpSessionStartPayload => ({session_id: id, workspace_id: "workspace", cwd,
     provider_instance_id: "claude", driver_kind: "claude", model_selection: {model: "sonnet"}, sandbox_mode: "danger_full_access",
     approval_policy: "ask", continue_session: resume, continuation_group_key: "conversation", mcp_servers: [],
-    instructions: {system: "Fixture system instructions"}});
+    instructions: {text: "Fixture system instructions", placement: "replace"}});
   const events: HcpHarnessEventPayload[] = [];
   try {
     events.push(...await runner.startSession(start("first-session", false)));

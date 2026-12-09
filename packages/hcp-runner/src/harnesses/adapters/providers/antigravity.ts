@@ -46,7 +46,7 @@ import {
   assertCliMcpAttachmentProxied,
   normalizeProviderModels,
   validateConfigurationInheritance,
-  validateInstructionRoles,
+  validateInstructionPlacement,
 } from "./shared.js";
 
 const execFileAsync = promisify(execFile);
@@ -305,7 +305,7 @@ export class AntigravityHarnessAdapter implements HarnessAdapter {
     if (payload.approval_options || payload.sandbox_options || payload.tool_selection || payload.policy_control_authority)
       throw new HarnessAdapterError("antigravity_option_unsupported", "Antigravity has no native readback for approval, sandbox, tool-selection or policy-control options.");
     validateConfigurationInheritance(payload, undefined);
-    validateInstructionRoles(payload, []);
+    validateInstructionPlacement(payload, []);
     if (payload.continue_session && !payload.continuation_group_key)
       throw new HarnessAdapterError("continuation_key_required", "Native continuation requires its durable conversation key.");
     extractEffortOption(payload.model_selection);
