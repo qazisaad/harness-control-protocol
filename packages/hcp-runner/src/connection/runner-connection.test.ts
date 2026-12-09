@@ -8,6 +8,7 @@ import { WebSocket, WebSocketServer } from "ws";
 
 import {
   HCP_VERSION,
+  HCP_COMMITTED_EVENT_CURSOR_CAPABILITY,
   createHcpEnvelope,
   parseHcpMessage,
   type HcpHarnessEventPayload,
@@ -792,6 +793,45 @@ describe("RunnerConnection", () => {
         events.map((event) => event.payload.event_type),
         ["turn.started", "turn.completed"],
       );
+    } finally {
+      await connection.close();
+      await server.close();
+      await workspace.cleanup();
+    }
+  });
+
+  it("retains events after the committed cursor a control plane sends", async () => {
+    const workspace = await createWorkspace();
+    const config: RunnerConfig = { ...createConfigBase(workspace.root), control_plane_url: "ws://placeholder.invalid" };
+    const harnessSessions = new HarnessSessionManager(config, { replayRetentionEventsPerSession: 2 });
+    await harnessSessions.startSession(createSessionStartPayload(workspace.project));
+    const server = await startServer(async (socket: WebSocket, messages: HcpMessage[]) => {
+      const hello = await waitForMessage(messages, "host.hello");
+      assert.ok(hello.payload.capabilities.includes(HCP_COMMITTED_EVENT_CURSOR_CAPABILITY));
+      socket.send(JSON.stringify(createHcpEnvelope("host.accepted", { protocol_version: HCP_VERSION, heartbeat_interval_seconds: 60 })));
+      socket.send(JSON.stringify(createHcpEnvelope("host.events.committed", {
+        sessions: [{ session_id: "session-1", last_event_sequence: 3 }],
+      })));
+    });
+    const connection = new RunnerConnection({
+      config: { ...config, control_plane_url: server.url },
+      runnerVersion: "0.0.0-test",
+      harnessSessions,
+    });
+
+    try {
+      await connection.connect();
+      await waitForMessage(server.messages, "host.capabilities.updated");
+      await new Promise(resolve => setTimeout(resolve, 50));
+      await harnessSessions.sendTurn({ session_id: "session-1", turn_id: "turn-1", input: "one" });
+      await harnessSessions.sendTurn({ session_id: "session-1", turn_id: "turn-2", input: "two" });
+      // Four uncommitted turn events outlive the two-event window, so a reconnect at 3 replays all of them.
+      assert.deepEqual(
+        harnessSessions.replayEventsAfter({ sessions: [{ session_id: "session-1", last_event_sequence: 3 }] })
+          .events.map(event => event.sequence),
+        [4, 5, 6, 7],
+      );
+      assert.equal(server.messages.some(message => message.type === "hcp.command.nack"), false);
     } finally {
       await connection.close();
       await server.close();

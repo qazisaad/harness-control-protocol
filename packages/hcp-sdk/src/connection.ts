@@ -7,8 +7,8 @@ import {projectHcpNativeProposalInputsComplete} from "./native-proposal-inputs.j
 import {projectHcpProposedPlansComplete, type ProposedPlanContentOptions} from "./proposed-plans.js";
 import {projectHcpNativePlanObservationsComplete, type NativePlanContentOptions} from "./native-plan-observations.js";
 import {
-  createHcpEnvelope, parseHcpMessage, HcpSessionEventReducer, HcpAccountUsageReducer,
-  type HcpMessage, type HcpHostHelloPayload, type HcpHostAcceptedPayload,
+  createHcpEnvelope, parseHcpMessage, HcpSessionEventReducer, HcpAccountUsageReducer, HCP_COMMITTED_EVENT_CURSOR_CAPABILITY,
+  type HcpMessage, type HcpHostHelloPayload, type HcpHostAcceptedPayload, type HcpHostEventsCommittedPayload,
   type HcpEventApplyResult, type HcpSnapshotApplyResult, type HcpCommandNackPayload,
   type HarnessContentReference,
   type HcpConversationResultPayload,
@@ -96,6 +96,18 @@ export class HcpHostConnection {
     this.#state = { kind: "accepted", hello: this.#state.hello };
     try { this.transport.send(message); }
     catch (error) { this.disconnect(); throw error; }
+  }
+
+  /**
+   * Tell the runner which events this application has durably committed, so it can stop retaining
+   * them for replay. Send only cursors whose projection is already durable. Runners that do not
+   * list `committed_event_cursor` keep their own bounded window and are not sent anything.
+   */
+  commitEvents(payload: HcpHostEventsCommittedPayload): boolean {
+    if (this.#state.kind !== "accepted") throw new Error("Runner is not connected and accepted.");
+    if (!this.#state.hello.capabilities.includes(HCP_COMMITTED_EVENT_CURSOR_CAPABILITY)) return false;
+    this.transport.send(parseHcpMessage(createHcpEnvelope("host.events.committed", payload)));
+    return true;
   }
 
   receive(input: unknown): ReceiveResult {

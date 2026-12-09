@@ -31,6 +31,8 @@ Runner
 
 The runner never claims to know what the control plane persisted. The control plane must advance its cursor only after its event projection and cursor update are durably committed together.
 
+During a connection, a control plane may also send `host.events.committed` with the same per-session cursor shape, after each durable commit. A runner that lists the `committed_event_cursor` hello capability then keeps every event after that cursor for replay, beyond its usual recent-event window, up to a hard bound (8,192 events per session by default). This covers a disconnect in the middle of a long streamed turn: events the control plane received but had not yet committed are still replayable from its last cursor. Send it only to runners that advertise the capability (`HcpHostConnection.commitEvents` checks this), and never for a cursor that is not yet durable. A runner whose control plane never sends it keeps the plain recent-event window.
+
 When a requested cursor is outside the advertised range, the runner sends `host.replay.unavailable`. This message is deliberately outside the per-session event sequence, because a missing sequence cannot safely report its own gap. The control plane can request `harness.session.snapshot`, recover through another durable source, or mark the session uncertain.
 
 ## Snapshot Omission Semantics

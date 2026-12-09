@@ -568,3 +568,19 @@ test("public approval commands preserve exact rejection feedback and refuse feed
   const event = peer.events.events()[0]!;
   assert.equal((event.data as {feedback?: string}).feedback, feedback);peer.disconnect();
 });
+test("committed event cursors reach only runners that advertise them", () => {
+  const cursor = {sessions: [{session_id: "session-1", last_event_sequence: 7}]};
+  const {peer, sent} = connected();
+  assert.equal(peer.commitEvents(cursor), false);
+  assert.equal(sent.some(message => message.type === "host.events.committed"), false);
+
+  const committingSent: HcpMessage[] = [];
+  const committing = new HcpHostConnection({ send: message => { committingSent.push(message); } });
+  const hello = fixture("host-hello") as Extract<HcpMessage, {type: "host.hello"}>;
+  committing.receive({...hello, payload: {...hello.payload, capabilities: [...hello.payload.capabilities, "committed_event_cursor"]}});
+  committing.accept({ protocol_version: "hcp.v0", heartbeat_interval_seconds: 30 });
+  assert.equal(committing.commitEvents(cursor), true);
+  const message = committingSent.at(-1)!;
+  assert.equal(message.type, "host.events.committed");
+  assert.deepEqual(message.payload, cursor);
+});

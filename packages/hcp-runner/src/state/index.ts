@@ -23,6 +23,7 @@ import {
   harnessNativeGoalResultSchema,
   harnessNativeHistorySeedSchema,
   harnessNativeConversationReplacementSchema,
+  type HostResumeCursor,
   type HostRetainedEventRanges,
   type LocalActionErrorPayload,
   type LocalActionRequestPayload,
@@ -38,6 +39,9 @@ import { persistedMcpReviewSchema, validateMcpTransition, type PersistedMcpRevie
 
 const DEFAULT_RECEIPT_RETENTION_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_EVENT_RETENTION_PER_SESSION = 512;
+// Hard bound for events a committing control plane has not confirmed yet. Streaming deltas are
+// frequent, so this covers several minutes of a disconnected turn while keeping the state file bounded.
+const DEFAULT_MAX_UNCOMMITTED_EVENTS_PER_SESSION = 8192;
 
 export type PersistedCommandReceipt =
   | {
@@ -279,7 +283,10 @@ const runnerStateDataSchema = z
   .strict();
 
 export type RunnerStateStoreOptions = {
+  /** Most recent events kept for snapshots once the control plane has committed them. */
   eventRetentionPerSession?: number;
+  /** Upper bound on retained events while a committing control plane has not confirmed them. */
+  maxUncommittedEventsPerSession?: number;
   receiptRetentionMs?: number;
   now?: () => Date;
 };
@@ -306,6 +313,12 @@ export interface RunnerStateStore {
   appendEvent(event: HcpHarnessEventPayload): void;
   hasSessionEvents(sessionId: string): boolean;
   retainedEventRanges(): HostRetainedEventRanges | undefined;
+  /**
+   * Records what the control plane durably committed. A `committed` cursor comes from
+   * `host.events.committed` and switches retention to keep every later event until it is
+   * committed too. A `resume` cursor from `host.accepted` only advances the cursor.
+   */
+  commitEvents(cursor: HostResumeCursor, source: "committed" | "resume"): void;
   replayEventsAfter(sessionId: string, lastEventSequence: number): HcpHarnessEventPayload[] | undefined;
   sessionSnapshot(commandId: string, sessionId: string): HcpSessionSnapshotPayload | undefined;
   getCommandReceipt(commandId: string): PersistedCommandReceipt | undefined;
@@ -318,6 +331,11 @@ export interface RunnerStateStore {
 
 abstract class BaseRunnerStateStore implements RunnerStateStore {
   readonly #eventRetentionPerSession: number;
+  readonly #maxUncommittedEventsPerSession: number;
+  // Committed cursors are relearned from every connection, so they are not persisted.
+  readonly #committedThrough = new Map<string, number>();
+  // A control plane that never sends `host.events.committed` keeps the plain recent-event window.
+  #committedCursorConfirmed = false;
   readonly #receiptRetentionMs: number;
   readonly #now: () => Date;
   protected data: RunnerStateData;
@@ -330,10 +348,15 @@ abstract class BaseRunnerStateStore implements RunnerStateStore {
     for (const [id, events] of Object.entries(data.events))
       if (events.some(event => event.event_type === "session.exited")) this.data.exitedSessions[id] = true;
     this.#eventRetentionPerSession = options.eventRetentionPerSession ?? DEFAULT_EVENT_RETENTION_PER_SESSION;
+    this.#maxUncommittedEventsPerSession = options.maxUncommittedEventsPerSession
+      ?? Math.max(DEFAULT_MAX_UNCOMMITTED_EVENTS_PER_SESSION, this.#eventRetentionPerSession);
     this.#receiptRetentionMs = options.receiptRetentionMs ?? DEFAULT_RECEIPT_RETENTION_MS;
     this.#now = options.now ?? (() => new Date());
     if (!Number.isInteger(this.#eventRetentionPerSession) || this.#eventRetentionPerSession < 1) {
       throw new Error("eventRetentionPerSession must be a positive integer.");
+    }
+    if (!Number.isInteger(this.#maxUncommittedEventsPerSession) || this.#maxUncommittedEventsPerSession < this.#eventRetentionPerSession) {
+      throw new Error("maxUncommittedEventsPerSession must be an integer of at least eventRetentionPerSession.");
     }
     if (!Number.isFinite(this.#receiptRetentionMs) || this.#receiptRetentionMs <= 0) {
       throw new Error("receiptRetentionMs must be positive.");
@@ -654,9 +677,7 @@ abstract class BaseRunnerStateStore implements RunnerStateStore {
     }
     const events: HcpHarnessEventPayload[] = [...(this.data.events[event.session_id] ?? [])];
     events.push(event);
-    while (events.length > this.#eventRetentionPerSession) {
-      events.shift();
-    }
+    this.#pruneEvents(event.session_id, events);
     this.data.events[event.session_id] = events;
     if (event.event_type === "session.exited") this.data.exitedSessions[event.session_id] = true;
   }
@@ -732,6 +753,35 @@ abstract class BaseRunnerStateStore implements RunnerStateStore {
       .filter((range): range is HostRetainedEventRanges["sessions"][number] => range !== undefined)
       .sort((left, right): number => left.session_id.localeCompare(right.session_id));
     return sessions.length > 0 ? { sessions } : undefined;
+  }
+
+  commitEvents(cursor: HostResumeCursor, source: "committed" | "resume"): void {
+    if (source === "committed") this.#committedCursorConfirmed = true;
+    let pruned = false;
+    for (const {session_id: sessionId, last_event_sequence: sequence} of cursor.sessions) {
+      if (sequence <= (this.#committedThrough.get(sessionId) ?? 0)) continue;
+      this.#committedThrough.set(sessionId, sequence);
+      const events = this.data.events[sessionId];
+      if (!events) continue;
+      const before = events.length;
+      this.#pruneEvents(sessionId, events);
+      pruned ||= events.length !== before;
+    }
+    if (pruned) this.persist();
+  }
+
+  /**
+   * Keeps the most recent window, and while a control plane confirms commits, also every event
+   * after its committed cursor: replay after a reconnect starts from that cursor.
+   */
+  #pruneEvents(sessionId: string, events: HcpHarnessEventPayload[]): void {
+    const committed = this.#committedThrough.get(sessionId) ?? 0;
+    while (events.length > this.#eventRetentionPerSession) {
+      const keepUncommitted = this.#committedCursorConfirmed && events[0]!.sequence > committed
+        && events.length <= this.#maxUncommittedEventsPerSession;
+      if (keepUncommitted) break;
+      events.shift();
+    }
   }
 
   replayEventsAfter(sessionId: string, lastEventSequence: number): HcpHarnessEventPayload[] | undefined {

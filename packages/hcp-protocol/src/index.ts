@@ -71,6 +71,7 @@ export const HOST_LIFECYCLE_MESSAGE_TYPES = [
   "host.heartbeat",
   "host.capabilities.updated",
   "host.replay.unavailable",
+  "host.events.committed",
   "host.workspaces.request",
   "host.workspaces.result",
   "host.worktree.cleanup.request",
@@ -240,6 +241,16 @@ export type HostResumeCursor = {
     last_event_sequence: number;
   }>;
 };
+
+/**
+ * Events the control plane has durably committed, per session. A runner that lists the
+ * `committed_event_cursor` capability keeps every later event for replay; it may prune
+ * events at or before this cursor. Same shape as `host.accepted.resume`.
+ */
+export type HcpHostEventsCommittedPayload = HostResumeCursor;
+
+/** Hello capability: the runner accepts `host.events.committed` and retains uncommitted events for replay. */
+export const HCP_COMMITTED_EVENT_CURSOR_CAPABILITY = "committed_event_cursor" as const;
 
 export type HostRetainedEventRanges = {
   sessions: Array<{
@@ -1199,6 +1210,8 @@ export const hcpHostResumeCursorSchema = z
       .default([]),
   })
   .strict();
+
+export const hcpHostEventsCommittedPayloadSchema = hcpHostResumeCursorSchema;
 
 export const hcpHostRetainedEventRangesSchema = z
   .object({
@@ -3443,6 +3456,10 @@ export const hcpHostReplayUnavailableMessageSchema = hcpTypedEnvelopeSchema(
   "host.replay.unavailable",
   hcpHostReplayUnavailablePayloadSchema,
 );
+export const hcpHostEventsCommittedMessageSchema = hcpTypedEnvelopeSchema(
+  "host.events.committed",
+  hcpHostEventsCommittedPayloadSchema,
+);
 export const hcpSessionStartMessageSchema = hcpTypedEnvelopeSchema(
   "harness.session.start",
   hcpSessionStartPayloadSchema,
@@ -3514,6 +3531,7 @@ export const hcpMessageSchema = z.discriminatedUnion("type", [
   hcpHostHeartbeatMessageSchema,
   hcpHostCapabilitiesUpdatedMessageSchema,
   hcpHostReplayUnavailableMessageSchema,
+  hcpHostEventsCommittedMessageSchema,
   hcpSessionStartMessageSchema,
   hcpSessionSnapshotRequestMessageSchema,
   hcpSessionSnapshotMessageSchema,
@@ -3545,6 +3563,7 @@ export type HcpHostReplayUnavailableMessage = HcpEnvelope<
   "host.replay.unavailable",
   HcpHostReplayUnavailablePayload
 >;
+export type HcpHostEventsCommittedMessage = HcpEnvelope<"host.events.committed", HcpHostEventsCommittedPayload>;
 export type HcpSessionStartMessage = HcpEnvelope<"harness.session.start", HcpSessionStartPayload>;
 export type HcpSessionSnapshotRequestMessage = HcpEnvelope<
   "harness.session.snapshot.request",
@@ -3579,6 +3598,7 @@ export type HcpMessage =
   | HcpHostHeartbeatMessage
   | HcpHostCapabilitiesUpdatedMessage
   | HcpHostReplayUnavailableMessage
+  | HcpHostEventsCommittedMessage
   | HcpSessionStartMessage
   | HcpSessionSnapshotRequestMessage
   | HcpSessionSnapshotMessage

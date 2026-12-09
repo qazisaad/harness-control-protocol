@@ -158,6 +158,10 @@ export function createLocalHcpConnection(options: LocalHcpTransportOptions): Loc
             unsubscribeEvents();
             return;
           }
+          case "host.events.committed": {
+            harnessSessions.commitEvents(envelope.payload, "committed");
+            return;
+          }
           case "host.worktree.cleanup.request": {
             if (!accepted) return;
             const { result, events } = await harnessSessions.cleanupWorktree(envelope.id, envelope.payload);

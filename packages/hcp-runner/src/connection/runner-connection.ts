@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import {
   HCP_MESSAGE_MAX_ENCODED_BYTES,
   HCP_VERSION,
+  HCP_COMMITTED_EVENT_CURSOR_CAPABILITY,
   createHcpEnvelope,
   parseHcpEnvelope,
   parseJsonHcpMessage,
@@ -308,6 +309,7 @@ export class RunnerConnection {
         "durable_at_least_once",
         "session_snapshots",
         "machine_health",
+        HCP_COMMITTED_EVENT_CURSOR_CAPABILITY,
       ],
       ...(retainedEvents ? { retained_events: retainedEvents } : {}),
     };
@@ -443,6 +445,9 @@ export class RunnerConnection {
       case "local.action.request":
         await this.#handleLocalAction(envelope);
         return;
+      case "host.events.committed":
+        this.#harnessSessions.commitEvents(envelope.payload, "committed");
+        return;
       case "hcp.command.ack":
       case "hcp.command.nack":
       case "host.hello":
@@ -488,6 +493,8 @@ export class RunnerConnection {
     if (!cursor) {
       return;
     }
+    // The control plane durably applied everything up to its resume cursor.
+    this.#harnessSessions.commitEvents(cursor, "resume");
     const replay: HarnessReplayResult = this.#harnessSessions.replayEventsAfter(cursor);
     for (const unavailable of replay.unavailable) {
       this.#send(createHcpEnvelope("host.replay.unavailable", unavailable));
