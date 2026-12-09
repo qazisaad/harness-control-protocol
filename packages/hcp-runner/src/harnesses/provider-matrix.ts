@@ -8,6 +8,7 @@ import { codexExecutionCapabilities } from "./adapters/providers/codex.js";
 import { nativeExecutionCapabilities } from "./adapters/providers/native-turn.js";
 import { openCodeExecutionCapabilities } from "./adapters/providers/opencode.js";
 import { acpExecutionCapabilities } from "./adapters/providers/acp.js";
+import { antigravityExecutionCapabilities } from "./adapters/providers/antigravity.js";
 import { PROVIDER_RELEASES, describeProviderReleases, describeRunnableReleases, type ProviderRelease, type ProviderReleaseRule } from "./provider-releases.js";
 
 /**
@@ -72,6 +73,12 @@ function providerSources(): ProviderCapabilitySource[] {
       capabilities: requireCapabilities("OpenCode", openCodeExecutionCapabilities(opencode.version)),
       otherVersionCapabilities: requireCapabilities("OpenCode", openCodeExecutionCapabilities(firstRelease(opencode.rules, "graceful"))),
       release: PROVIDER_RELEASES.opencode,
+    },
+    {
+      name: "Antigravity",
+      readyVersions: "any `agy` release answering ACP protocol v1 and `agy models`; `session_continuation` and `mcp_attachments` follow its initialize response",
+      profileVersions: "any",
+      capabilities: antigravityExecutionCapabilities({loadSession: true, mcpHttp: true}),
     },
     {
       // One generic driver. Shown for an agent offering both optional ACP features; the agent's

@@ -166,7 +166,7 @@ export class NativeTurns {
         "The session already has an active turn.",
       );
     }
-    if (!["codex", "claude", "opencode", "acp"].includes(this.driver) && this.#usedSessions.has(sessionId)) {
+    if (!["codex", "claude", "opencode", "acp", "antigravity"].includes(this.driver) && this.#usedSessions.has(sessionId)) {
       throw new HarnessAdapterError(
         "session_turn_limit",
         "This provider profile supports one turn per session; native multi-turn sessions are not implemented.",

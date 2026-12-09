@@ -14,78 +14,79 @@ For adopters choosing a provider and execution profile: what each built-in runne
 | Codex | any (authenticated) | `codex-cli 0.160.0` or newer | same, without `execution_profiles` | `@openai/codex@0.161.0` |
 | Claude | any (authenticated) | any | no version gate | `@anthropic-ai/claude-code@2.1.289` |
 | OpenCode | `1.3.15` or newer, below `2.0.0` | `1.18.34` or newer, below `2.0.0` | same, without `configuration_inheritance_options`, `execution_profiles` | `opencode-ai@1.18.34` |
+| Antigravity | any `agy` release answering ACP protocol v1 and `agy models`; `session_continuation` and `mcp_attachments` follow its initialize response | any | no version gate | none; configure the agent's command |
 | ACP agent | any agent answering ACP protocol v1; `session_continuation` and `mcp_attachments` follow its initialize response | any | no version gate | none; configure the agent's command |
 
 ### Provider capabilities
 
-| Capability | Codex | Claude | OpenCode | ACP agent |
-| --- | --- | --- | --- | --- |
-| `context_usage` | yes | yes | yes | no |
-| `portable_history` | yes | yes | yes | no |
-| `instruction_roles` | `system`, `developer` | `system` | `system` | — |
-| `configuration_inheritance_options` | — | — | user_settings: no; project_settings: no; hooks: no; mcp_servers: no; plugins: no | — |
-| `configuration_inheritance` | mcp_servers: no; plugins: no | user_settings: no; project_settings: no; hooks: no; mcp_servers: no; plugins: no | user_settings: yes; project_settings: yes; hooks: yes; mcp_servers: yes; plugins: yes | — |
-| `streaming` | yes | yes | yes | yes |
-| `multi_turn` | yes | yes | yes | yes |
-| `session_continuation` | yes | yes | yes | yes |
-| `plan_mode` | yes | yes | yes | no |
-| `native_history` | yes | yes | yes | no |
-| `empty_conversation` | — | — | yes | yes |
-| `file_inputs` | delivery: `file_context`; max_bytes: 50 MiB; max_files: 100 | delivery: `file_context`; max_bytes: 50 MiB; max_files: 100 | delivery: `file_context`; max_bytes: 50 MiB; max_files: 100 | delivery: `file_context`; max_bytes: 50 MiB; max_files: 100 |
-| `owned_image_inputs` | max_bytes: 10 MiB; max_images: 100; max_total_bytes: 80 MiB; mime_types: `image/gif`, `image/jpeg`, `image/png`, `image/webp` | max_bytes: 10 MiB; max_images: 100; max_total_bytes: 80 MiB; mime_types: `image/gif`, `image/jpeg`, `image/png`, `image/webp` | max_bytes: 10 MiB; max_images: 100; max_total_bytes: 80 MiB; mime_types: `image/gif`, `image/jpeg`, `image/png`, `image/webp` | — |
-| `prompt_context` | yes | yes | yes | yes |
-| `structured_output` | yes | yes | no | no |
-| `live_history_read` | yes | yes | yes | no |
-| `native_history_injection` | yes | no | no | no |
-| `history_pagination` | yes | yes | yes | no |
-| `conversation_rollback` | yes | yes | yes | no |
-| `conversation_fork` | yes | yes | yes | no |
-| `active_steering` | yes | yes | — | no |
-| `manual_compaction` | yes | yes | yes | no |
-| `content_retrieval` | yes | yes | yes | yes |
-| `sandbox_modes` | `read_only`, `workspace_write`, `danger_full_access` | `read_only`, `workspace_write`, `danger_full_access` | `danger_full_access` | `danger_full_access` |
-| `approval_policies` | `ask`, `auto_edits`, `full_access` | `ask`, `auto_edits`, `full_access` | `ask`, `auto_edits`, `full_access` | `ask` |
+| Capability | Codex | Claude | OpenCode | Antigravity | ACP agent |
+| --- | --- | --- | --- | --- | --- |
+| `context_usage` | yes | yes | yes | no | no |
+| `portable_history` | yes | yes | yes | no | no |
+| `instruction_roles` | `system`, `developer` | `system` | `system` | — | — |
+| `configuration_inheritance_options` | — | — | user_settings: no; project_settings: no; hooks: no; mcp_servers: no; plugins: no | — | — |
+| `configuration_inheritance` | mcp_servers: no; plugins: no | user_settings: no; project_settings: no; hooks: no; mcp_servers: no; plugins: no | user_settings: yes; project_settings: yes; hooks: yes; mcp_servers: yes; plugins: yes | — | — |
+| `streaming` | yes | yes | yes | yes | yes |
+| `multi_turn` | yes | yes | yes | yes | yes |
+| `session_continuation` | yes | yes | yes | yes | yes |
+| `plan_mode` | yes | yes | yes | yes | no |
+| `native_history` | yes | yes | yes | no | no |
+| `empty_conversation` | — | — | yes | yes | yes |
+| `file_inputs` | delivery: `file_context`; max_bytes: 50 MiB; max_files: 100 | delivery: `file_context`; max_bytes: 50 MiB; max_files: 100 | delivery: `file_context`; max_bytes: 50 MiB; max_files: 100 | delivery: `file_context`; max_bytes: 50 MiB; max_files: 100 | delivery: `file_context`; max_bytes: 50 MiB; max_files: 100 |
+| `owned_image_inputs` | max_bytes: 10 MiB; max_images: 100; max_total_bytes: 80 MiB; mime_types: `image/gif`, `image/jpeg`, `image/png`, `image/webp` | max_bytes: 10 MiB; max_images: 100; max_total_bytes: 80 MiB; mime_types: `image/gif`, `image/jpeg`, `image/png`, `image/webp` | max_bytes: 10 MiB; max_images: 100; max_total_bytes: 80 MiB; mime_types: `image/gif`, `image/jpeg`, `image/png`, `image/webp` | — | — |
+| `prompt_context` | yes | yes | yes | yes | yes |
+| `structured_output` | yes | yes | no | no | no |
+| `live_history_read` | yes | yes | yes | no | no |
+| `native_history_injection` | yes | no | no | no | no |
+| `history_pagination` | yes | yes | yes | no | no |
+| `conversation_rollback` | yes | yes | yes | no | no |
+| `conversation_fork` | yes | yes | yes | no | no |
+| `active_steering` | yes | yes | — | no | no |
+| `manual_compaction` | yes | yes | yes | no | no |
+| `content_retrieval` | yes | yes | yes | yes | yes |
+| `sandbox_modes` | `read_only`, `workspace_write`, `danger_full_access` | `read_only`, `workspace_write`, `danger_full_access` | `danger_full_access` | `danger_full_access` | `danger_full_access` |
+| `approval_policies` | `ask`, `auto_edits`, `full_access` | `ask`, `auto_edits`, `full_access` | `ask`, `auto_edits`, `full_access` | `ask`, `auto_edits`, `full_access` | `ask` |
 
 ### Execution profiles
 
-| Profile capability | Codex `isolated` | Codex `interactive` | Claude `isolated` | Claude `interactive` | OpenCode `isolated` | OpenCode `interactive` | OpenCode `background` | ACP agent `isolated` |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `runtime_lifetime` | `turn` | `session` | `turn` | `session` | `session` | `session` | `session` | `session` |
-| `native_work` | no | yes | no | yes | no | no | yes | no |
-| `session_events` | no | yes | no | yes | no | no | yes | no |
-| `required_configuration_inheritance` | — | — | — | — | — | — | user_settings: no; project_settings: no; hooks: no; mcp_servers: no; plugins: no | — |
-| `native_owner_closure` | — | `owned_session` | — | `owned_session` | — | `owned_session` | `owned_session` | `owned_session` |
-| `mcp_attachments` | — | yes | — | yes | — | yes | yes | yes |
-| `empty_conversation` | — | yes | — | — | — | yes | — | yes |
-| `root_settings_readback` | — | yes | — | yes | — | yes | yes | — |
-| `native_tool_selection` | — | — | — | scope: `root_builtins`; tools: `Read`, `Glob`, `Grep`, `TodoWrite` | — | — | — | — |
-| `approval_prompt_filter` | — | yes | — | — | — | — | — | — |
-| `native_permission_prompting` | — | — | — | `reject_unapproved` | — | — | — | — |
-| `native_permission_rules` | — | — | — | — | — | scope: `root`; matching: `ordered_glob`; permissions: `*`, `bash`, `edit`, `question`, `task`, `read`, `glob`, `grep`, `list`, `lsp`, `todowrite`, `todoread`, `skill`, `webfetch`, `websearch`, `codesearch`, `external_directory`, `doom_loop` | scope: `root_and_children`; matching: `ordered_glob`; permissions: `*`, `bash`, `edit`, `question`, `task`, `read`, `glob`, `grep`, `list`, `lsp`, `todowrite`, `todoread`, `skill`, `webfetch`, `websearch`, `codesearch`, `external_directory`, `doom_loop` | — |
-| `native_plan_proposals` | — | yes | — | — | — | — | — | — |
-| `native_plan_proposal_observations` | — | — | — | `tool_input` | — | — | — | — |
-| `native_reasoning_segments` | — | yes | — | — | — | — | — | — |
-| `native_plan_observations` | — | `snapshot` | — | `tool_input` | — | `snapshot` | `snapshot` | `snapshot` |
-| `sandbox_options` | — | `network_access`, `writable_roots` | — | `writable_roots` | — | — | — | — |
-| `writable_roots_enforcement` | — | `os_sandbox` | — | `native_permissions` | — | — | — | — |
-| `native_approval_review` | — | yes | — | yes | — | — | — | — |
-| `native_approval_feedback` | — | — | — | `rejection` | — | — | — | — |
-| `native_goals` | — | yes | — | — | — | — | — | — |
-| `native_execution_outcomes` | — | yes | — | yes | — | — | — | — |
-| `native_goal_observations` | — | — | — | `native_transcript` | — | — | — | — |
-| `native_work_history` | — | `live_owner` | — | `live_owner` | — | — | `live_owner` | — |
-| `retained_native_work_history` | — | yes | — | yes | — | — | yes | — |
-| `native_work_fork` | — | yes | — | — | — | — | yes | — |
-| `native_work_terminal_reconciliation` | — | yes | — | — | — | — | — | — |
-| `idle_configuration_transition` | — | yes | — | yes | — | yes | — | — |
-| `native_policy_control` | — | — | — | `idle_native_owner` | — | — | — | — |
-| `idle_mcp_catalog_transition` | — | — | — | yes | — | yes | — | — |
-| `native_feedback` | — | owner: `live_conversation`; classifications: `bug`; diagnostics: yes | — | — | — | — | — | — |
-| `account_limit_observations` | — | — | — | `native_session` | — | — | — | — |
-| `native_async_output` | — | — | — | `session` | — | — | — | — |
-| `native_retry_observations` | — | — | — | `session` | — | — | — | — |
-| `mcp_detach` | — | — | — | `idle_session` | — | — | — | — |
-| `root_interrupt_effect` | — | `root_only` | — | `root_only` | — | `owned_work` | `owned_work` | `unknown` |
+| Profile capability | Codex `isolated` | Codex `interactive` | Claude `isolated` | Claude `interactive` | OpenCode `isolated` | OpenCode `interactive` | OpenCode `background` | Antigravity `isolated` | ACP agent `isolated` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `runtime_lifetime` | `turn` | `session` | `turn` | `session` | `session` | `session` | `session` | `session` | `session` |
+| `native_work` | no | yes | no | yes | no | no | yes | no | no |
+| `session_events` | no | yes | no | yes | no | no | yes | no | no |
+| `required_configuration_inheritance` | — | — | — | — | — | — | user_settings: no; project_settings: no; hooks: no; mcp_servers: no; plugins: no | — | — |
+| `native_owner_closure` | — | `owned_session` | — | `owned_session` | — | `owned_session` | `owned_session` | `owned_session` | `owned_session` |
+| `mcp_attachments` | — | yes | — | yes | — | yes | yes | yes | yes |
+| `empty_conversation` | — | yes | — | — | — | yes | — | yes | yes |
+| `root_settings_readback` | — | yes | — | yes | — | yes | yes | — | — |
+| `native_tool_selection` | — | — | — | scope: `root_builtins`; tools: `Read`, `Glob`, `Grep`, `TodoWrite` | — | — | — | — | — |
+| `approval_prompt_filter` | — | yes | — | — | — | — | — | — | — |
+| `native_permission_prompting` | — | — | — | `reject_unapproved` | — | — | — | — | — |
+| `native_permission_rules` | — | — | — | — | — | scope: `root`; matching: `ordered_glob`; permissions: `*`, `bash`, `edit`, `question`, `task`, `read`, `glob`, `grep`, `list`, `lsp`, `todowrite`, `todoread`, `skill`, `webfetch`, `websearch`, `codesearch`, `external_directory`, `doom_loop` | scope: `root_and_children`; matching: `ordered_glob`; permissions: `*`, `bash`, `edit`, `question`, `task`, `read`, `glob`, `grep`, `list`, `lsp`, `todowrite`, `todoread`, `skill`, `webfetch`, `websearch`, `codesearch`, `external_directory`, `doom_loop` | — | — |
+| `native_plan_proposals` | — | yes | — | — | — | — | — | — | — |
+| `native_plan_proposal_observations` | — | — | — | `tool_input` | — | — | — | — | — |
+| `native_reasoning_segments` | — | yes | — | — | — | — | — | — | — |
+| `native_plan_observations` | — | `snapshot` | — | `tool_input` | — | `snapshot` | `snapshot` | `snapshot` | `snapshot` |
+| `sandbox_options` | — | `network_access`, `writable_roots` | — | `writable_roots` | — | — | — | — | — |
+| `writable_roots_enforcement` | — | `os_sandbox` | — | `native_permissions` | — | — | — | — | — |
+| `native_approval_review` | — | yes | — | yes | — | — | — | — | — |
+| `native_approval_feedback` | — | — | — | `rejection` | — | — | — | — | — |
+| `native_goals` | — | yes | — | — | — | — | — | — | — |
+| `native_execution_outcomes` | — | yes | — | yes | — | — | — | — | — |
+| `native_goal_observations` | — | — | — | `native_transcript` | — | — | — | — | — |
+| `native_work_history` | — | `live_owner` | — | `live_owner` | — | — | `live_owner` | — | — |
+| `retained_native_work_history` | — | yes | — | yes | — | — | yes | — | — |
+| `native_work_fork` | — | yes | — | — | — | — | yes | — | — |
+| `native_work_terminal_reconciliation` | — | yes | — | — | — | — | — | — | — |
+| `idle_configuration_transition` | — | yes | — | yes | — | yes | — | — | — |
+| `native_policy_control` | — | — | — | `idle_native_owner` | — | — | — | — | — |
+| `idle_mcp_catalog_transition` | — | — | — | yes | — | yes | — | — | — |
+| `native_feedback` | — | owner: `live_conversation`; classifications: `bug`; diagnostics: yes | — | — | — | — | — | — | — |
+| `account_limit_observations` | — | — | — | `native_session` | — | — | — | — | — |
+| `native_async_output` | — | — | — | `session` | — | — | — | — | — |
+| `native_retry_observations` | — | — | — | `session` | — | — | — | — | — |
+| `mcp_detach` | — | — | — | `idle_session` | — | — | — | — | — |
+| `root_interrupt_effect` | — | `root_only` | — | `root_only` | — | `owned_work` | `owned_work` | `unknown` | `unknown` |
 <!-- generated:provider-matrix:end -->
 
 How to read it:

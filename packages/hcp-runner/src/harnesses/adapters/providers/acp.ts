@@ -101,8 +101,10 @@ const ACP_DECISIONS: Record<AcpPermissionRequest["options"][number]["kind"], Har
   allow_once: "accept", allow_always: "accept_always", reject_once: "decline", reject_always: "decline_always"};
 type AcpPermissionOutcome = {outcome: {outcome: "cancelled"} | {outcome: "selected"; optionId: string}};
 const sessionModelsSchema = z.object({currentModelId: z.string().min(1),
-  availableModels: z.array(z.object({modelId: z.string().min(1)}).passthrough())}).passthrough();
-const sessionResultSchema = z.object({models: sessionModelsSchema.nullish()}).passthrough();
+  availableModels: z.array(z.object({modelId: z.string().min(1), name: z.string().optional()}).passthrough())}).passthrough();
+const sessionModesSchema = z.object({currentModeId: z.string().min(1),
+  availableModes: z.array(z.object({id: z.string().min(1)}).passthrough())}).passthrough();
+export const acpSessionResultSchema = z.object({models: sessionModelsSchema.nullish(), modes: sessionModesSchema.nullish()}).passthrough();
 const tokenCount = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 // ACP v1 (unstable): `PromptResponse.usage` is "token usage for this turn".
 const promptUsageSchema = z.object({totalTokens: tokenCount, inputTokens: tokenCount, outputTokens: tokenCount}).passthrough();
@@ -140,16 +142,17 @@ export function acpContextUsage(update: {used: number; size: number}, selection:
     measurement_scope: "retained_conversation", used_tokens: update.used, ...(update.size > 0 ? {capacity_tokens: update.size} : {})};
 }
 
-type TurnObserver = {update(update: AcpUpdate): void; permission(request: AcpPermissionRequest): Promise<AcpPermissionOutcome>};
-type AcpSession = {
+export type AcpTurnObserver = {update(update: AcpUpdate): void; permission(request: AcpPermissionRequest): Promise<AcpPermissionOutcome>};
+export type AcpTurnTarget = {
   connection: AcpConnection;
   nativeId: string;
+  origin: "created" | "loaded";
+  turn?: AcpTurnObserver | undefined;
+};
+type AcpSession = AcpTurnTarget & {
   /** Agent-reported models; absent when the agent reports none, so only the default model is selectable. */
   models?: {initial: string; available: ReadonlySet<string>};
   model: string;
-  /** Whether this process created the ACP session or loaded an earlier one; decides how cumulative cost is labeled. */
-  origin: "created" | "loaded";
-  turn?: TurnObserver | undefined;
 };
 
 export type AcpHarnessAdapterOptions = {
@@ -189,7 +192,7 @@ export class AcpHarnessAdapter implements HarnessAdapter {
     if (configuration) return {...base, installed: false, available: false, status: "unavailable", message: configuration};
     const connection = this.#connect(provider, process.cwd(), {...this.#deadlines, initializeMs: this.#probeTimeoutMs});
     try {
-      const init = acpInitializeResultSchema.parse(await initialize(connection));
+      const init = acpInitializeResultSchema.parse(await initializeAcp(connection));
       const agent = acpAgentProfile(init);
       const version = agent.version ? {version: agent.version} : {};
       if (init.protocolVersion !== ACP_PROTOCOL_VERSION)
@@ -239,7 +242,7 @@ export class AcpHarnessAdapter implements HarnessAdapter {
       throw new HarnessAdapterError("native_continuation_binding", "ACP resume requires the runner-authorized retained binding.");
     const connection = this.#connect(input.provider, payload.cwd, this.#deadlines);
     try {
-      const init = acpInitializeResultSchema.parse(await initialize(connection));
+      const init = acpInitializeResultSchema.parse(await initializeAcp(connection));
       if (init.protocolVersion !== ACP_PROTOCOL_VERSION)
         throw new HarnessAdapterError("acp_protocol_version_unsupported", `The agent answered with ACP protocol version ${init.protocolVersion}; this runner supports version ${ACP_PROTOCOL_VERSION}.`);
       const agent = acpAgentProfile(init);
@@ -250,15 +253,15 @@ export class AcpHarnessAdapter implements HarnessAdapter {
         return {type: "http", name: attachment.name, url: attachment.url, headers: []};
       });
       let nativeId: string;
-      let result: z.infer<typeof sessionResultSchema>;
+      let result: z.infer<typeof acpSessionResultSchema>;
       if (input.nativeConversation) {
         if (!agent.loadSession)
           throw new HarnessAdapterError("continuation_unsupported", "This ACP agent does not support session/load, so the conversation cannot be continued.");
         nativeId = input.nativeConversation.native_thread_id;
         // The agent replays the conversation as session/update frames; no turn observes them, so they are dropped.
-        result = sessionResultSchema.parse(await connection.request("session/load", {sessionId: nativeId, cwd: payload.cwd, mcpServers}, this.#deadlines.sessionMs).result);
+        result = acpSessionResultSchema.parse(await connection.request("session/load", {sessionId: nativeId, cwd: payload.cwd, mcpServers}, this.#deadlines.sessionMs).result);
       } else {
-        const created = sessionResultSchema.extend({sessionId: z.string().min(1).max(512)})
+        const created = acpSessionResultSchema.extend({sessionId: z.string().min(1).max(512)})
           .parse(await connection.request("session/new", {cwd: payload.cwd, mcpServers}, this.#deadlines.sessionMs).result);
         nativeId = created.sessionId;
         result = created;
@@ -292,27 +295,8 @@ export class AcpHarnessAdapter implements HarnessAdapter {
   }
 
   #connect(provider: ProviderInstanceConfig, cwd: string, deadlines: AcpDeadlines): AcpConnection {
-    const connection = new AcpConnection(provider.executable_path!, provider.launch_args, cwd, {...process.env, ...provider.env}, deadlines);
-    // One process hosts one ACP session, so the connection's single session owns every frame.
-    const owner = (sessionId: string): AcpSession | undefined =>
-      [...this.#sessions.values()].find(session => session.connection === connection && session.nativeId === sessionId);
-    connection.onNotification = (method, params) => {
-      if (method !== "session/update") return;
-      const notification = updateNotificationSchema.safeParse(params);
-      if (!notification.success) {
-        void connection.retire(new HarnessAdapterError("acp_protocol_error", "The ACP agent sent a malformed session/update."));
-        return;
-      }
-      // Frames outside a turn (session/load replay, late chunks after a cancel) belong to no HCP turn.
-      owner(notification.data.sessionId)?.turn?.update(notification.data.update);
-    };
-    connection.setRequestHandler("session/request_permission", async params => {
-      const request = permissionRequestSchema.parse(params);
-      const turn = owner(request.sessionId)?.turn;
-      // ACP's cancelled outcome is the answer for a prompt that is no longer running.
-      return turn ? turn.permission(request) : {outcome: {outcome: "cancelled"}};
-    });
-    return connection;
+    return createAcpConnection(provider.executable_path!, provider.launch_args, cwd, {...process.env, ...provider.env}, deadlines,
+      (connection, sessionId) => [...this.#sessions.values()].find(session => session.connection === connection && session.nativeId === sessionId));
   }
 
   async #selectModel(session: AcpSession, selection: HarnessModelSelection, signal?: AbortSignal): Promise<void> {
@@ -351,154 +335,193 @@ export class AcpHarnessAdapter implements HarnessAdapter {
     signal.throwIfAborted();
     await this.#selectModel(session, input.payload.model_selection ?? input.startPayload.model_selection, signal);
     signal.throwIfAborted();
-    const turnId = input.payload.turn_id;
-    const nativeId = session.nativeId;
-    const interactions = new NativeInteractions(input.startPayload, input.payload, {threadId: nativeId, turnId: () => turnId}, emit);
-    input.registerNativeInteractions?.(interactions);
-    const toolKinds = new Map<string, ToolKind | undefined>();
-    const selection = input.payload.model_selection ?? input.startPayload.model_selection;
-    let text = "";
-    let activeReasoningItemId: string | undefined;
-    let reasoningItemSeq = 0;
-    const ensureReasoningStarted = (): string => {
-      if (activeReasoningItemId) return activeReasoningItemId;
-      activeReasoningItemId = `${turnId}:reasoning:${++reasoningItemSeq}`;
-      emit({event_type: "item.started", turn_id: turnId, data: {item_id: activeReasoningItemId, item_type: "reasoning", status: "running"}});
-      return activeReasoningItemId;
-    };
-    const closeReasoning = (): void => {
-      if (!activeReasoningItemId) return;
-      const itemId = activeReasoningItemId;
-      activeReasoningItemId = undefined;
-      emit({event_type: "item.completed", turn_id: turnId, data: {item_id: itemId, item_type: "reasoning", status: "completed"}});
-    };
-    // Only what the agent reports: no usage frame means no usage or context claim.
-    let context: HarnessContextUsage | undefined;
-    const fail = (message: string): void => {void session.connection.retire(new HarnessAdapterError("acp_protocol_error", message));};
-    session.turn = {
-      update: update => {
-        switch (update.sessionUpdate) {
-          case "agent_message_chunk":
-          case "agent_thought_chunk": {
-            const content = z.object({content: contentBlockSchema}).safeParse(update);
-            if (!content.success) return fail(`The ACP agent sent a malformed ${update.sessionUpdate}.`);
-            // Non-text blocks (images, resources) have no HCP text event; they still count as activity.
-            if (content.data.content.type !== "text" || content.data.content.text === undefined) return monitor.activity();
-            if (update.sessionUpdate === "agent_message_chunk") {
-              closeReasoning();
-              text += content.data.content.text;
-              for (const delta of textChunks(content.data.content.text))
-                emit({event_type: "content.delta", turn_id: turnId, data: {delta}});
-              return;
-            }
-            const itemId = ensureReasoningStarted();
-            for (const delta of textChunks(content.data.content.text))
-              emit({event_type: "reasoning.delta", turn_id: turnId, data: {item_id: itemId, delta}});
-            return;
-          }
-          case "tool_call":
-          case "tool_call_update": {
-            closeReasoning();
-            const call = toolCallSchema.safeParse(update);
-            if (!call.success) return fail(`The ACP agent sent a malformed ${update.sessionUpdate}.`);
-            const {toolCallId: id, status, kind, title, rawInput, rawOutput, content, locations} = call.data;
-            if (update.sessionUpdate === "tool_call") toolKinds.set(id, kind);
-            else if (!toolKinds.has(id)) return fail("The ACP agent updated a tool call it never announced.");
-            const detail = retainedContent({...(kind ? {kind} : {}), ...(rawInput === undefined ? {} : {raw_input: rawInput}),
-              ...(rawOutput === undefined ? {} : {raw_output: rawOutput}), ...(content ? {content} : {}), ...(locations ? {locations} : {})}, input.publishContent);
-            const terminal = status === "completed" || status === "failed";
-            // A running tool is legitimately silent; the watchdog waits for its terminal update.
-            if (terminal) monitor.release(`item:${id}`); else if (update.sessionUpdate === "tool_call") monitor.hold(`item:${id}`);
-            return emit({event_type: update.sessionUpdate === "tool_call" && !terminal ? "item.started" : terminal ? "item.completed" : "item.updated",
-              turn_id: turnId, data: {item_id: id, item_type: "tool_call", ...(status ? {status} : {}), ...(title ? {summary: title} : {}), content: detail}});
-          }
-          case "plan": {
-            const plan = planSchema.safeParse(update);
-            if (!plan.success) return fail("The ACP agent sent a malformed plan.");
-            // ACP sends the complete plan every time, so each update is a snapshot.
-            const native_plan = nativePlanObservation("execution_plan",
-              plan.data.entries.map(entry => ({step: entry.content, status: entry.status, priority: entry.priority})),
-              {observation: "snapshot", native_reference: nativeId}, input.publishContent);
-            return emit({event_type: "turn.plan.updated", turn_id: turnId,
-              data: {plan: retainedContent(plan.data.entries, input.publishContent), ...(native_plan ? {native_plan} : {})}});
-          }
-          case "usage_update": {
-            const usage = usageUpdateSchema.safeParse(update);
-            if (!usage.success) return fail("The ACP agent sent a malformed usage_update.");
-            context = acpContextUsage(usage.data, selection);
-            emit({event_type: "context.updated", turn_id: turnId, data: {...context}});
-            const cost = usage.data.cost ? acpSessionCost(usage.data.cost, session.origin) : undefined;
-            if (cost) emit({event_type: "usage.updated", turn_id: turnId, data: {...cost}});
-            return monitor.activity();
-          }
-          default:
-            // Commands, modes, user-message echoes and future update kinds have no HCP event.
-            return monitor.activity();
-        }
-      },
-      permission: async request => {
-        // ACP names every option; its kinds map one-to-one onto HCP decisions.
-        const choices = new Map<HarnessApprovalDecision, {optionId: string; name: string}>();
-        for (const option of request.options) {
-          const decision = ACP_DECISIONS[option.kind];
-          if (!choices.has(decision)) choices.set(decision, {optionId: option.optionId, name: option.name});
-        }
-        const decline = choices.get("decline")?.optionId;
-        const kind = request.toolCall.kind ?? toolKinds.get(request.toolCall.toolCallId);
-        const params = {threadId: nativeId, turnId, itemId: request.toolCall.toolCallId,
-          availableDecisions: [...choices.keys()],
-          title: request.toolCall.title ?? null, kind: kind ?? null,
-          // Bounded so a large edit body cannot exceed the approval action limit.
-          raw_input: request.toolCall.rawInput === undefined ? null : retainedContent(request.toolCall.rawInput, input.publishContent),
-          options: request.options.map(({optionId, name, kind: optionKind}) => ({option_id: optionId, name, kind: optionKind}))};
-        let decision: HarnessApprovalDecision;
-        try {
-          decision = (await interactions.approval(params, approvalType(kind), signal, undefined,
-            {decisionLabels: Object.fromEntries([...choices].map(([choice, option]) => [choice, option.name]))})).decision;
-        } catch (error: unknown) {
-          if (!(error instanceof HarnessAdapterError)) throw error;
-          // ACP requires `cancelled` once the prompt is cancelled; an unanswered request is otherwise declined.
-          return signal.aborted || !decline ? {outcome: {outcome: "cancelled"}} : {outcome: {outcome: "selected", optionId: decline}};
-        }
-        const optionId = choices.get(decision)?.optionId;
-        if (!optionId) throw new HarnessAdapterError("native_decisions_unsupported", `Decision '${decision}' has no matching ACP permission option.`);
-        return {outcome: {outcome: "selected", optionId}};
-      },
-    };
-    const prompt = session.connection.request("session/prompt",
-      {sessionId: nativeId, prompt: [{type: "text", text: input.payload.input}]}, "turn_monitor");
-    // Cancel and watchdog expiry both abort the signal. The agent must answer the prompt with
-    // `cancelled`; if it does not within the cancel deadline the connection retires the agent.
-    const cancel = (): void => {
-      session.connection.notify("session/cancel", {sessionId: nativeId});
-      session.connection.bound(prompt.id, this.#deadlines.cancelMs);
-    };
-    signal.addEventListener("abort", cancel, {once: true});
-    if (signal.aborted) cancel();
-    try {
-      const {stopReason, usage: reported} = promptResultSchema.parse(await prompt.result);
-      const usage = reported ? acpPromptUsage(reported) : undefined;
-      if (usage) emit({event_type: "usage.updated", turn_id: turnId, data: {...usage}});
-      if (stopReason === "end_turn") {
-        closeReasoning();
-        return {...retainedFinalText(text, input.publishContent), ...(context ? {context} : {}), ...(usage ? {usage} : {})};
-      }
-      throw new HarnessAdapterError(`acp_stop_${stopReason}`, {
-        max_tokens: "The ACP agent stopped at its output token limit.",
-        max_turn_requests: "The ACP agent stopped at its limit of model requests for one turn.",
-        refusal: "The ACP agent refused to continue.",
-        cancelled: "The ACP agent cancelled the turn on its own.",
-      }[stopReason]);
-    } finally {
-      signal.removeEventListener("abort", cancel);
-      session.turn = undefined;
-      interactions.close();
-      input.registerNativeInteractions?.(undefined);
-    }
+    return executeAcpPromptTurn(session, input, signal, emit, monitor, this.#deadlines);
   }
 }
 
-function initialize(connection: AcpConnection): Promise<unknown> {
+export function createAcpConnection(
+  executable: string,
+  args: readonly string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  deadlines: AcpDeadlines,
+  ownerFor: (connection: AcpConnection, sessionId: string) => AcpTurnTarget | undefined,
+): AcpConnection {
+  const connection = new AcpConnection(executable, args, cwd, env, deadlines);
+  connection.onNotification = (method, params) => {
+    if (method !== "session/update") return;
+    const notification = updateNotificationSchema.safeParse(params);
+    if (!notification.success) {
+      void connection.retire(new HarnessAdapterError("acp_protocol_error", "The ACP agent sent a malformed session/update."));
+      return;
+    }
+    // Frames outside a turn (session/load replay, late chunks after a cancel) belong to no HCP turn.
+    ownerFor(connection, notification.data.sessionId)?.turn?.update(notification.data.update);
+  };
+  connection.setRequestHandler("session/request_permission", async params => {
+    const request = permissionRequestSchema.parse(params);
+    const turn = ownerFor(connection, request.sessionId)?.turn;
+    // ACP's cancelled outcome is the answer for a prompt that is no longer running.
+    return turn ? turn.permission(request) : {outcome: {outcome: "cancelled"}};
+  });
+  return connection;
+}
+
+export async function executeAcpPromptTurn(
+  session: AcpTurnTarget,
+  input: HarnessAdapterTurnInput,
+  signal: AbortSignal,
+  emit: (event: HarnessAdapterEvent) => void,
+  monitor: NativeTurnMonitor,
+  deadlines: AcpDeadlines,
+): Promise<HarnessTurnFinalOutput> {
+  const turnId = input.payload.turn_id;
+  const nativeId = session.nativeId;
+  const interactions = new NativeInteractions(input.startPayload, input.payload, {threadId: nativeId, turnId: () => turnId}, emit);
+  input.registerNativeInteractions?.(interactions);
+  const toolKinds = new Map<string, ToolKind | undefined>();
+  const selection = input.payload.model_selection ?? input.startPayload.model_selection;
+  let text = "";
+  let activeReasoningItemId: string | undefined;
+  let reasoningItemSeq = 0;
+  const ensureReasoningStarted = (): string => {
+    if (activeReasoningItemId) return activeReasoningItemId;
+    activeReasoningItemId = `${turnId}:reasoning:${++reasoningItemSeq}`;
+    emit({event_type: "item.started", turn_id: turnId, data: {item_id: activeReasoningItemId, item_type: "reasoning", status: "running"}});
+    return activeReasoningItemId;
+  };
+  const closeReasoning = (): void => {
+    if (!activeReasoningItemId) return;
+    const itemId = activeReasoningItemId;
+    activeReasoningItemId = undefined;
+    emit({event_type: "item.completed", turn_id: turnId, data: {item_id: itemId, item_type: "reasoning", status: "completed"}});
+  };
+  // Only what the agent reports: no usage frame means no usage or context claim.
+  let context: HarnessContextUsage | undefined;
+  const fail = (message: string): void => {void session.connection.retire(new HarnessAdapterError("acp_protocol_error", message));};
+  session.turn = {
+    update: update => {
+      switch (update.sessionUpdate) {
+        case "agent_message_chunk":
+        case "agent_thought_chunk": {
+          const content = z.object({content: contentBlockSchema}).safeParse(update);
+          if (!content.success) return fail(`The ACP agent sent a malformed ${update.sessionUpdate}.`);
+          // Non-text blocks (images, resources) have no HCP text event; they still count as activity.
+          if (content.data.content.type !== "text" || content.data.content.text === undefined) return monitor.activity();
+          if (update.sessionUpdate === "agent_message_chunk") {
+            closeReasoning();
+            text += content.data.content.text;
+            for (const delta of textChunks(content.data.content.text))
+              emit({event_type: "content.delta", turn_id: turnId, data: {delta}});
+            return;
+          }
+          const itemId = ensureReasoningStarted();
+          for (const delta of textChunks(content.data.content.text))
+            emit({event_type: "reasoning.delta", turn_id: turnId, data: {item_id: itemId, delta}});
+          return;
+        }
+        case "tool_call":
+        case "tool_call_update": {
+          closeReasoning();
+          const call = toolCallSchema.safeParse(update);
+          if (!call.success) return fail(`The ACP agent sent a malformed ${update.sessionUpdate}.`);
+          const {toolCallId: id, status, kind, title, rawInput, rawOutput, content, locations} = call.data;
+          if (update.sessionUpdate === "tool_call") toolKinds.set(id, kind);
+          else if (!toolKinds.has(id)) return fail("The ACP agent updated a tool call it never announced.");
+          const detail = retainedContent({...(kind ? {kind} : {}), ...(rawInput === undefined ? {} : {raw_input: rawInput}),
+            ...(rawOutput === undefined ? {} : {raw_output: rawOutput}), ...(content ? {content} : {}), ...(locations ? {locations} : {})}, input.publishContent);
+          const terminal = status === "completed" || status === "failed";
+          // A running tool is legitimately silent; the watchdog waits for its terminal update.
+          if (terminal) monitor.release(`item:${id}`); else if (update.sessionUpdate === "tool_call") monitor.hold(`item:${id}`);
+          return emit({event_type: update.sessionUpdate === "tool_call" && !terminal ? "item.started" : terminal ? "item.completed" : "item.updated",
+            turn_id: turnId, data: {item_id: id, item_type: "tool_call", ...(status ? {status} : {}), ...(title ? {summary: title} : {}), content: detail}});
+        }
+        case "plan": {
+          const plan = planSchema.safeParse(update);
+          if (!plan.success) return fail("The ACP agent sent a malformed plan.");
+          // ACP sends the complete plan every time, so each update is a snapshot.
+          const native_plan = nativePlanObservation("execution_plan",
+            plan.data.entries.map(entry => ({step: entry.content, status: entry.status, priority: entry.priority})),
+            {observation: "snapshot", native_reference: nativeId}, input.publishContent);
+          return emit({event_type: "turn.plan.updated", turn_id: turnId,
+            data: {plan: retainedContent(plan.data.entries, input.publishContent), ...(native_plan ? {native_plan} : {})}});
+        }
+        case "usage_update": {
+          const usage = usageUpdateSchema.safeParse(update);
+          if (!usage.success) return fail("The ACP agent sent a malformed usage_update.");
+          context = acpContextUsage(usage.data, selection);
+          emit({event_type: "context.updated", turn_id: turnId, data: {...context}});
+          const cost = usage.data.cost ? acpSessionCost(usage.data.cost, session.origin) : undefined;
+          if (cost) emit({event_type: "usage.updated", turn_id: turnId, data: {...cost}});
+          return monitor.activity();
+        }
+        default:
+          // Commands, modes, user-message echoes and future update kinds have no HCP event.
+          return monitor.activity();
+      }
+    },
+    permission: async request => {
+      // ACP names every option; its kinds map one-to-one onto HCP decisions.
+      const choices = new Map<HarnessApprovalDecision, {optionId: string; name: string}>();
+      for (const option of request.options) {
+        const decision = ACP_DECISIONS[option.kind];
+        if (!choices.has(decision)) choices.set(decision, {optionId: option.optionId, name: option.name});
+      }
+      const decline = choices.get("decline")?.optionId;
+      const kind = request.toolCall.kind ?? toolKinds.get(request.toolCall.toolCallId);
+      const params = {threadId: nativeId, turnId, itemId: request.toolCall.toolCallId,
+        availableDecisions: [...choices.keys()],
+        title: request.toolCall.title ?? null, kind: kind ?? null,
+        // Bounded so a large edit body cannot exceed the approval action limit.
+        raw_input: request.toolCall.rawInput === undefined ? null : retainedContent(request.toolCall.rawInput, input.publishContent),
+        options: request.options.map(({optionId, name, kind: optionKind}) => ({option_id: optionId, name, kind: optionKind}))};
+      let decision: HarnessApprovalDecision;
+      try {
+        decision = (await interactions.approval(params, approvalType(kind), signal, undefined,
+          {decisionLabels: Object.fromEntries([...choices].map(([choice, option]) => [choice, option.name]))})).decision;
+      } catch (error: unknown) {
+        if (!(error instanceof HarnessAdapterError)) throw error;
+        // ACP requires `cancelled` once the prompt is cancelled; an unanswered request is otherwise declined.
+        return signal.aborted || !decline ? {outcome: {outcome: "cancelled"}} : {outcome: {outcome: "selected", optionId: decline}};
+      }
+      const optionId = choices.get(decision)?.optionId;
+      if (!optionId) throw new HarnessAdapterError("native_decisions_unsupported", `Decision '${decision}' has no matching ACP permission option.`);
+      return {outcome: {outcome: "selected", optionId}};
+    },
+  };
+  const prompt = session.connection.request("session/prompt",
+    {sessionId: nativeId, prompt: [{type: "text", text: input.payload.input}]}, "turn_monitor");
+  // Cancel and watchdog expiry both abort the signal. The agent must answer the prompt with
+  // `cancelled`; if it does not within the cancel deadline the connection retires the agent.
+  const cancel = (): void => {
+    session.connection.notify("session/cancel", {sessionId: nativeId});
+    session.connection.bound(prompt.id, deadlines.cancelMs);
+  };
+  signal.addEventListener("abort", cancel, {once: true});
+  if (signal.aborted) cancel();
+  try {
+    const {stopReason, usage: reported} = promptResultSchema.parse(await prompt.result);
+    const usage = reported ? acpPromptUsage(reported) : undefined;
+    if (usage) emit({event_type: "usage.updated", turn_id: turnId, data: {...usage}});
+    if (stopReason === "end_turn") {
+      closeReasoning();
+      return {...retainedFinalText(text, input.publishContent), ...(context ? {context} : {}), ...(usage ? {usage} : {})};
+    }
+    throw new HarnessAdapterError(`acp_stop_${stopReason}`, {
+      max_tokens: "The ACP agent stopped at its output token limit.",
+      max_turn_requests: "The ACP agent stopped at its limit of model requests for one turn.",
+      refusal: "The ACP agent refused to continue.",
+      cancelled: "The ACP agent cancelled the turn on its own.",
+    }[stopReason]);
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    session.turn = undefined;
+    interactions.close();
+    input.registerNativeInteractions?.(undefined);
+  }
+}
+
+export function initializeAcp(connection: AcpConnection): Promise<unknown> {
   // HCP answers no filesystem or terminal requests, so the agent uses its own tools for both.
   return connection.request("initialize", {protocolVersion: ACP_PROTOCOL_VERSION,
     clientCapabilities: {fs: {readTextFile: false, writeTextFile: false}, terminal: false},

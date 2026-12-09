@@ -8,7 +8,7 @@ import { z } from "zod";
 
 import { loadRunnerConfig, ProviderInstanceConfigSchema, RunnerConfigSchema, type RunnerConfig } from "./config/index.js";
 import { createDefaultHarnessAdapterRegistry } from "./harnesses/adapters/registry.js";
-import { PROVIDER_RELEASES } from "./harnesses/provider-releases.js";
+import { isProviderSetupAgent, PROVIDER_RELEASES } from "./harnesses/provider-releases.js";
 import { shellCommandLine } from "./harnesses/adapters/providers/cli-process.js";
 import { loadRunnerCredential, requestConnectionToken, RunnerAuthorizationRejected, normalizeControlPlaneUrl, pairWithReferenceControlPlane, writeRunnerCredentials } from "./pairing/index.js";
 
@@ -25,7 +25,7 @@ export type ConnectOptions = {
 };
 
 export function parseConnectOptions(args: string[], home: string = homedir()): ConnectOptions {
-  if (!args[0]) throw new Error("Usage: hcp-runner connect <control-plane-url> [--config path] [--providers codex,claude,opencode] [--pair] [--no-browser]");
+  if (!args[0]) throw new Error("Usage: hcp-runner connect <control-plane-url> [--config path] [--providers codex,claude,opencode,antigravity] [--pair] [--no-browser]");
   const controlPlaneUrl = normalizeControlPlaneUrl(args[0]);
   const directory = connectionDirectory(controlPlaneUrl, home);
   const options: ConnectOptions = { controlPlaneUrl, connectionDirectory: directory, identityPath: join(home, ".hcp-runner", "identity.json"), configPath: join(directory, "runner.json"), pair: false, openBrowser: true };
@@ -43,10 +43,18 @@ export function parseConnectOptions(args: string[], home: string = homedir()): C
   return options;
 }
 
+const DISCOVERED_PROVIDERS: ReadonlyArray<{driver: string; displayName: string}> = [
+  {driver: "codex", displayName: PROVIDER_RELEASES.codex.displayName},
+  {driver: "claude", displayName: PROVIDER_RELEASES.claude.displayName},
+  {driver: "opencode", displayName: PROVIDER_RELEASES.opencode.displayName},
+  {driver: "antigravity", displayName: "Antigravity"},
+];
+const DISCOVERED_DRIVER_KINDS = DISCOVERED_PROVIDERS.map(item => item.driver);
+
 function parseProviders(value: string): string[] {
   const providers = value.split(",").map(item => item.trim()).filter(Boolean);
-  if (!providers.length || providers.some(item => !["codex", "claude", "opencode"].includes(item)) || new Set(providers).size !== providers.length) {
-    throw new Error("Choose one or more agents: codex,claude,opencode (comma-separated, without duplicates).");
+  if (!providers.length || providers.some(item => !DISCOVERED_DRIVER_KINDS.includes(item)) || new Set(providers).size !== providers.length) {
+    throw new Error(`Choose one or more agents: ${DISCOVERED_DRIVER_KINDS.join(",")} (comma-separated, without duplicates).`);
   }
   return providers;
 }
@@ -125,8 +133,8 @@ export async function connectMachine(options: ConnectOptions, run: (path: string
         credentials_path: join(dirname(configPath), "credentials.json"), state_path: join(dirname(configPath), "state.json"),
         workspaces: [], workspace_management: { allowed_roots: [parse(homedir()).root] }, provider_instances: [] });
     }
-    const bundled = (["codex", "claude", "opencode"] as const).filter(driver => !config.provider_instances.some(p => p.driver_kind === driver))
-      .map(driver => ProviderInstanceConfigSchema.parse({ id: `${driver}-local`, driver_kind: driver, display_name: PROVIDER_RELEASES[driver].displayName }));
+    const bundled = DISCOVERED_PROVIDERS.filter(({driver}) => !config.provider_instances.some(p => p.driver_kind === driver))
+      .map(({driver, displayName}) => ProviderInstanceConfigSchema.parse({ id: `${driver}-local`, driver_kind: driver, display_name: displayName }));
     const candidates = [...config.provider_instances, ...bundled];
     const registry = createDefaultHarnessAdapterRegistry();
     let statuses;
@@ -134,7 +142,9 @@ export async function connectMachine(options: ConnectOptions, run: (path: string
     finally { await registry.close(); }
     console.log("Coding agents on this computer:");
     for (const status of statuses) console.log(`  ${status.driver_kind}: ${!status.installed
-      ? `not installed. Install the tested version with: ${shellCommandLine({}, ["hcp-runner", "providers", "install", status.driver_kind, "--config", configPath])}`
+      ? isProviderSetupAgent(status.driver_kind)
+        ? `not installed. Install the tested version with: ${shellCommandLine({}, ["hcp-runner", "providers", "install", status.driver_kind, "--config", configPath])}`
+        : "not installed."
       : status.status === "unauthenticated" ? `sign in required${status.loginCommand ? `. Run: ${status.loginCommand}` : ""}` : status.status ?? "unknown"}`);
     const installed = [...new Set(statuses.filter(status => status.installed).map(status => status.driver_kind))];
     // Discovery belongs to the runner; execution choices belong to the control plane.

@@ -2875,7 +2875,7 @@ function defaultMcpClientFactory(request: HarnessMcpClientRequest): HarnessMcpCl
     },
     proofSigner: request.proofSigner,
   });
-  if (request.driverKind === "claude" || request.driverKind === "opencode" || request.driverKind === "acp") {
+  if (request.driverKind === "claude" || request.driverKind === "opencode" || request.driverKind === "acp" || request.driverKind === "antigravity") {
     return new McpProxyServer({
       attachment: request.attachment,
       upstream,

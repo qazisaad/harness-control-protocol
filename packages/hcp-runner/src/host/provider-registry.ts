@@ -116,6 +116,7 @@ const DRIVER_VENDORS: Record<string, string> = {
   codex: "openai",
   claude: "anthropic",
   opencode: "opencode",
+  antigravity: "google",
 };
 
     const vendor = DRIVER_VENDORS[provider.driver_kind];

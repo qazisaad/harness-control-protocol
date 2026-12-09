@@ -35,6 +35,14 @@ export { CodexHarnessAdapter, type CodexHarnessAdapterOptions } from "./adapters
 export { ClaudeHarnessAdapter, type ClaudeHarnessAdapterOptions } from "./adapters/providers/claude.js";
 export { AcpHarnessAdapter, type AcpHarnessAdapterOptions, acpExecutionCapabilities } from "./adapters/providers/acp.js";
 export {
+  AntigravityHarnessAdapter,
+  type AntigravityCommandResolver,
+  type AntigravityHarnessAdapterOptions,
+  antigravityExecutionCapabilities,
+  parseAntigravityModels,
+  resolveAntigravityModelId,
+} from "./adapters/providers/antigravity.js";
+export {
   OpenCodeHarnessAdapter,
   type OpenCodeHarnessAdapterOptions,
   type OpenCodeRuntime,

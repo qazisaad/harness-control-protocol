@@ -1,6 +1,7 @@
 import type { ProviderInstanceConfig } from "../../config/index.js";
 import type { ProviderDriverStatus } from "../../host/provider-registry.js";
 import { AcpHarnessAdapter } from "./providers/acp.js";
+import { AntigravityHarnessAdapter } from "./providers/antigravity.js";
 import { ClaudeHarnessAdapter } from "./providers/claude.js";
 import { CodexHarnessAdapter } from "./providers/codex.js";
 import { MockHarnessAdapter } from "./providers/mock.js";
@@ -57,5 +58,6 @@ export function createDefaultHarnessAdapterRegistry(): HarnessAdapterRegistry {
     new ClaudeHarnessAdapter(),
     new OpenCodeHarnessAdapter(),
     new AcpHarnessAdapter(),
+    new AntigravityHarnessAdapter(),
   ]);
 }
