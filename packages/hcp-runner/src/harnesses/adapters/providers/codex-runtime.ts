@@ -13,9 +13,10 @@ import type {
   HarnessUsageSnapshot,
   HarnessContextUsage,
   HarnessModelSelection,
+  HarnessInstructions,
 } from "@harness-control/protocol";
 import { HarnessAdapterError } from "../types.js";
-import { adapterMcpServers, nativeInstructions } from "./shared.js";
+import { adapterMcpServers } from "./shared.js";
 import { selectedEffort, type NativeTurn } from "./native-turn.js";
 import type { NativeTurnMonitor } from "./native-turn-monitor.js";
 import { NativeHistoryUnusableError, codexRejectedHistory, historySeed, type OpenedNativeConversation } from "./native-history.js";
@@ -40,6 +41,15 @@ const idObject = z.object({ id: z.string() });
 // restores its advertised default when a turn removes an earlier override.
 function codexReasoningSummary(selection: HarnessModelSelection) {
   return codexReasoningSummarySchema.parse(selection.options?.find(option => option.id === "reasoningSummary")?.value ?? "auto");
+}
+
+/**
+ * `append` keeps Codex's base instructions and adds developer instructions; `replace` swaps the base instructions.
+ * Developer instructions are always sent so a resumed thread clears any it stored earlier.
+ */
+function codexInstructions(instructions: HarnessInstructions | undefined): {baseInstructions?: string; developerInstructions: string} {
+  if (instructions?.placement === "replace") return {baseInstructions: instructions.text, developerInstructions: ""};
+  return {developerInstructions: instructions?.text ?? ""};
 }
 
 function codexServiceTier(selection: HarnessModelSelection): {serviceTier?: string} {
@@ -659,8 +669,7 @@ export async function initializeCodexConversation(input: CodexConversationInitia
         serviceTier: codexServiceTier(selection).serviceTier ?? null,
         approvalPolicy,
         approvalsReviewer: input.startPayload.approval_reviewer === "native_auto" ? "auto_review" : "user",
-        ...(nativeInstructions(input.startPayload).system ? {baseInstructions: nativeInstructions(input.startPayload).system} : {}),
-        developerInstructions: nativeInstructions(input.startPayload).developer ?? "",
+        ...codexInstructions(input.startPayload.instructions),
 
         config: {
           mcp_servers: servers,

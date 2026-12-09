@@ -10,7 +10,7 @@ import {
   type HarnessAdapterStartInput,
   type HarnessAdapterTurnInput,
 } from "../types.js";
-import { turnFailedEvent, validateConfigurationInheritance, validateInstructionRoles } from "./shared.js";
+import { turnFailedEvent, validateConfigurationInheritance, validateInstructionPlacement } from "./shared.js";
 import { NATIVE_TURN_LIMITS, NativeTurnMonitor, NativeTurnStalledError, type NativeTurnLimits } from "./native-turn-monitor.js";
 import { NativeHistoryUnusableError, type OpenedNativeConversation } from "./native-history.js";
 
@@ -24,7 +24,7 @@ export function nativeExecutionCapabilities(
         native_policy_control: "idle_native_owner" as const, account_limit_observations: "native_session" as const, native_async_output: "session" as const, native_retry_observations: "session" as const, native_plan_proposal_observations: ["tool_input"] as Array<"tool_input">, native_plan_observations: ["tool_input"] as Array<"tool_input">, native_goal_observations: "native_transcript" as const, native_execution_outcomes: true, mcp_detach: "idle_session" as const,
         sandbox_options: ["writable_roots"] as Array<"writable_roots">, writable_roots_enforcement: "native_permissions" as const},
     ]} : {}),
-    instruction_roles: driver === "codex" ? ["system", "developer"] : ["system"],
+    instruction_placements: ["append", "replace"],
     configuration_inheritance: driver === "codex" ? {mcp_servers: false, plugins: false} :
       {user_settings: false, project_settings: false, hooks: false, mcp_servers: false, plugins: false},
     file_inputs: {delivery: ["file_context"], max_bytes: 50 * 1024 * 1024, max_files: 100},
@@ -79,7 +79,7 @@ export function validateNativeStart(
   if (driver === "claude" && input.payload.approval_reviewer === "native_auto" && input.payload.approval_policy !== "auto_edits")
     throw new HarnessAdapterError("native_approval_review_unsupported", "Claude native automatic mode requires auto_edits policy.");
   validateConfigurationInheritance(input.payload, capabilities.configuration_inheritance);
-  validateInstructionRoles(input.payload, capabilities.instruction_roles);
+  validateInstructionPlacement(input.payload, capabilities.instruction_placements);
   if (input.payload.continue_session && !input.payload.continuation_group_key)
     throw new HarnessAdapterError("continuation_key_required", "Native continuation requires its durable conversation key.");
   if (input.payload.continue_session && !capabilities.session_continuation)

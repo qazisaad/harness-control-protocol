@@ -387,12 +387,15 @@ test("session instructions preserve content and enforce their size limit", () =>
   const payload: HcpSessionStartPayload = {session_id: "instructions", workspace_id: "repo",
     provider_instance_id: "codex", driver_kind: "codex", cwd: "/tmp", sandbox_mode: "read_only",
     approval_policy: "ask", continue_session: false, model_selection: {model: "test"}, mcp_servers: []};
-  for (const instructions of [undefined, "", "Review security", "x".repeat(131072)]) {
+  for (const instructions of [undefined, {text: "Review security", placement: "append"}, {text: "x".repeat(131072), placement: "replace"}] as const) {
     const message = createEnvelope("harness.session.start", {...payload, ...(instructions === undefined ? {} : {instructions})});
     const parsed = parseHcpMessage(message);
     assert.equal(parsed.type, "harness.session.start");
-    if (parsed.type === "harness.session.start") assert.equal(parsed.payload.instructions, instructions);
+    if (parsed.type === "harness.session.start") assert.deepEqual(parsed.payload.instructions, instructions);
   }
-  assert.equal(hcpMessageSchema.safeParse(createEnvelope("harness.session.start", {...payload, instructions: "x".repeat(131073)})).success, false);
-  assert.equal(hcpMessageSchema.safeParse(createEnvelope("harness.session.start", {...payload, instructions: null})).success, false);
+  // Roles and the plain-string form were removed; only an explicit text plus placement is accepted.
+  for (const instructions of [null, "Review security", {text: "x".repeat(131073), placement: "append"}, {text: "", placement: "append"},
+    {text: "Review security"}, {text: "Review security", placement: "system"}, {system: "Review security"},
+    {text: "Review security", placement: "append", developer: "extra"}])
+    assert.equal(hcpMessageSchema.safeParse(createEnvelope("harness.session.start", {...payload, instructions})).success, false);
 });

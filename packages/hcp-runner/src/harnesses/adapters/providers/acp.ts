@@ -26,7 +26,7 @@ import {retainedContent, retainedFinalText, textChunks} from "./content-projecti
 import {nativeExecutionCapabilities, NativeTurns} from "./native-turn.js";
 import type {NativeTurnLimits, NativeTurnMonitor} from "./native-turn-monitor.js";
 import {nativePlanObservation} from "./native-plan.js";
-import {adapterMcpServers, assertCliMcpAttachmentProxied, normalizeProviderModels, validateConfigurationInheritance, validateInstructionRoles} from "./shared.js";
+import {adapterMcpServers, assertCliMcpAttachmentProxied, normalizeProviderModels, validateConfigurationInheritance, validateInstructionPlacement} from "./shared.js";
 
 /**
  * One generic driver for any local agent that speaks the Agent Client Protocol (ACP) v1
@@ -227,7 +227,7 @@ export class AcpHarnessAdapter implements HarnessAdapter {
     if (payload.approval_options || payload.sandbox_options || payload.tool_selection || payload.policy_control_authority)
       throw new HarnessAdapterError("acp_option_unsupported", "ACP has no native readback for approval, sandbox, tool-selection or policy-control options.");
     validateConfigurationInheritance(payload, undefined);
-    validateInstructionRoles(payload, []);
+    validateInstructionPlacement(payload, []);
     if (payload.continue_session && !payload.continuation_group_key)
       throw new HarnessAdapterError("continuation_key_required", "Native continuation requires its durable conversation key.");
     if (payload.model_selection.options?.length)

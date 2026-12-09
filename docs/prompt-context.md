@@ -12,7 +12,7 @@
 }
 ```
 
-Use `execution_capabilities.prompt_context` to discover support. Codex, Claude Code and OpenCode declare this delivery. Custom adapters opt in with `promptContextInputs: true`. The packet allows at most 100 nonempty user/assistant messages, with a combined encoded JSON limit of 128 KiB. System and developer roles are excluded. HCP keeps the session's native system/developer instructions, approval policy, containment and background owners intact.
+Use `execution_capabilities.prompt_context` to discover support. Codex, Claude Code and OpenCode declare this delivery. Custom adapters opt in with `promptContextInputs: true`. The packet allows at most 100 nonempty user/assistant messages, with a combined encoded JSON limit of 128 KiB. System and developer roles are excluded. HCP keeps the session's native instructions, approval policy, containment and background owners intact.
 
 The manager prepares the context as an explicit application-supplied history description in the current user prompt. It does not manufacture earlier native turns. Native history injection remains the separately declared `native_history_injection` capability and revision-checked `inject` operation. Apps can choose native injection where available or prompt context for a handoff to a provider that lacks it.
 

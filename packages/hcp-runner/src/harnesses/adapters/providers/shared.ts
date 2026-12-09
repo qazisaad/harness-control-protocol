@@ -1,4 +1,4 @@
-import type { HarnessModel, HcpSessionStartPayload } from "@harness-control/protocol";
+import type { HarnessInstructionPlacement, HarnessModel, HcpSessionStartPayload } from "@harness-control/protocol";
 
 import type { ProviderInstanceConfig } from "../../../config/index.js";
 import {
@@ -21,19 +21,12 @@ export function validateConfigurationInheritance(payload: HcpSessionStartPayload
   throw new HarnessAdapterError("configuration_inheritance_unsupported", `This adapter cannot enforce the requested '${source}' inheritance policy in one supported configuration.`);
 }
 
-export function validateInstructionRoles(payload: HcpSessionStartPayload, roles?: readonly ("system" | "developer")[]): void {
-  for (const role of Object.keys(nativeInstructions(payload))) {
-    if (!roles?.includes(role as "system" | "developer"))
-      throw new HarnessAdapterError("instruction_role_unsupported", `This adapter cannot deliver the requested '${role}' native instruction role.`);
-  }
-}
-
-/** Preserve 0.4.12's legacy string delivery while preferring explicit roles. */
-export function nativeInstructions(payload: HcpSessionStartPayload): import("@harness-control/protocol").HarnessInstructions {
-  if (typeof payload.instructions !== "string") return payload.instructions ?? {};
-  if (payload.driver_kind === "codex") return {developer: payload.instructions};
-  if (payload.driver_kind === "claude") return {system: payload.instructions};
-  throw new HarnessAdapterError("instructions_unsupported", "Use explicit supported instruction roles for this native driver.");
+/** Rejects instructions whose placement the adapter does not advertise; omitted placements accept no instructions. */
+export function validateInstructionPlacement(payload: HcpSessionStartPayload,
+  placements?: readonly HarnessInstructionPlacement[]): void {
+  const placement = payload.instructions?.placement;
+  if (placement !== undefined && !placements?.includes(placement))
+    throw new HarnessAdapterError("instruction_placement_unsupported", `This adapter cannot deliver instructions with '${placement}' placement.`);
 }
 
 export function normalizeProviderModels(models: ProviderInstanceConfig["models"]): HarnessModel[] {

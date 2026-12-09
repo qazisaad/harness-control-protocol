@@ -39,7 +39,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {isDeepStrictEqual} from "node:util";
 import {z} from "zod";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import {promptWithContext, validateConfigurationInheritance, validateInstructionRoles} from "./adapters/providers/shared.js";
+import {promptWithContext, validateConfigurationInheritance, validateInstructionPlacement} from "./adapters/providers/shared.js";
 
 import type {
   HcpHarnessEventPayload,
@@ -1481,7 +1481,7 @@ export class HarnessSessionManager {
     if (profile?.mcp_attachments === false && payload.mcp_servers.length)
       throw new HarnessAdapterError("execution_profile_mcp_unsupported", "The selected profile does not support MCP attachments.");
     const configuredInheritance = validateConfigurationInheritance(payload, adapter.configurationInheritance, adapter.configurationInheritanceOptions);
-    validateInstructionRoles(payload, adapter.instructionRoles);
+    validateInstructionPlacement(payload, adapter.instructionPlacements);
     await adapter.validateStart({ payload, provider });
     if (payload.continuation_group_key && [...this.#sessions.values()].some(session => session.startPayload.continuation_group_key === payload.continuation_group_key))
       throw new HarnessAdapterError("native_conversation_busy", "This native conversation already has an active session.");
@@ -3057,7 +3057,8 @@ function nativeBindingHash(payload: HcpSessionStartPayload, provider: ProviderIn
       .slice().sort((a, b) => `${a.approval_policy}:${a.approval_reviewer}`.localeCompare(`${b.approval_policy}:${b.approval_reviewer}`))}} : {}),
     ...(payload.approval_reviewer === "native_auto" ? {approval_reviewer: payload.approval_reviewer} : {}),
     ...(payload.execution_profile && payload.execution_profile !== "isolated" ? {execution_profile: payload.execution_profile} : {}),
-    ...(payload.instructions && Object.keys(payload.instructions).length ? {instructions: payload.instructions} : {}),
+    // Placement is part of the bound value: append and replace of the same text are different configurations.
+    ...(payload.instructions ? {instructions: {text: payload.instructions.text, placement: payload.instructions.placement}} : {}),
     attachments: payload.mcp_servers.map(attachment => ({name: attachment.name, transport: attachment.transport,
       ...(attachment.transport === "runner_stdio_profile" ? {profile: attachment.profile_id} : {}),
       allowed: attachment.allowed_tools?.slice().sort(), denied: attachment.denied_tools?.slice().sort()})).sort((a, b) => a.name.localeCompare(b.name)),

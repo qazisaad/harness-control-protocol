@@ -241,7 +241,7 @@ test("unsupported requests are refused before or without native dispatch", async
     // A refused start retires its session id, so each attempt uses its own.
     await assert.rejects(f.manager.startSession({...f.start, session_id: "s1", sandbox_mode: "workspace_write"}), /only danger_full_access/);
     await assert.rejects(f.manager.startSession({...f.start, session_id: "s2", approval_policy: "full_access"}), /only the 'ask' policy/);
-    await assert.rejects(f.manager.startSession({...f.start, session_id: "s3", instructions: {system: "be brief"}}), /instruction role/);
+    await assert.rejects(f.manager.startSession({...f.start, session_id: "s3", instructions: {text: "be brief", placement: "append"}}), {code: "instruction_placement_unsupported"});
     await assert.rejects(f.manager.startSession({...f.start, session_id: "s4", model_selection: {model: "unknown-model"}}), /reports no selectable models/);
     assert.equal((await f.frames()).filter(frame => frame.method === "session/prompt").length, 0);
     // A continuation key makes the manager retain the ACP session as a native conversation binding.

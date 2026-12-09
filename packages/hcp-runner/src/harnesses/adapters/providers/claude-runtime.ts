@@ -10,8 +10,9 @@ import {
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
+import type { HarnessInstructions } from "@harness-control/protocol";
 import { HarnessAdapterError } from "../types.js";
-import { adapterMcpServers, assertCliMcpAttachmentProxied, nativeInstructions } from "./shared.js";
+import { adapterMcpServers, assertCliMcpAttachmentProxied } from "./shared.js";
 import { claudeNativeModel, selectedEffort, type NativeTurn } from "./native-turn.js";
 import { NativeProcess } from "./native-process.js";
 import { randomUUID } from "node:crypto";
@@ -53,6 +54,12 @@ export const claudeResultSchema = z.object({
 });
 
 export type ClaudeQueryFactory = (input: Parameters<typeof query>[0]) => Query;
+
+/** `append` keeps Claude Code's preset prompt and adds the text; `replace` makes the text the whole system prompt. */
+export function claudeSystemPrompt(instructions: HarnessInstructions | undefined): NonNullable<Options["systemPrompt"]> {
+  if (instructions?.placement === "replace") return instructions.text;
+  return {type: "preset", preset: "claude_code", ...(instructions ? {append: instructions.text} : {})};
+}
 
 export function createClaudeTurn(
   queryFactory: ClaudeQueryFactory = query,
@@ -125,9 +132,7 @@ export function createClaudeTurn(
               ? { CLAUDE_CONFIG_DIR: input.provider.home }
               : {}),
           },
-          systemPrompt: typeof input.startPayload.instructions === "string"
-            ? {type: "preset", preset: "claude_code", append: input.startPayload.instructions}
-            : nativeInstructions(input.startPayload).system ?? { type: "preset", preset: "claude_code" },
+          systemPrompt: claudeSystemPrompt(input.startPayload.instructions),
           settingSources: [],
           settings: {disableAllHooks: true},
           persistSession: true,

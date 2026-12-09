@@ -87,7 +87,7 @@ export class CodexHarnessAdapter implements HarnessAdapter {
   readonly #leases = new Map<string, CodexRuntimeLease>();
   readonly portableHistory = true;
   readonly liveHistoryRead = true;
-  readonly instructionRoles = ["system", "developer"] as const;
+  readonly instructionPlacements = ["append", "replace"] as const;
   readonly configurationInheritance = nativeExecutionCapabilities("codex").configuration_inheritance!;
   readonly driverKind = "codex";
   readonly durableMcpContinuation = true;

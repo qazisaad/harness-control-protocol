@@ -20,9 +20,9 @@ import {claudeElicitation} from "./claude-elicitation.js";
 import {hasInheritedClaudePlugins} from "./claude-inventory.js";
 import {claudeContextCapacity} from "./claude-context.js";
 import {CLAUDE_THINKING_OPTIONS, claudeEffortControl, claudeBooleanOptions, confirmClaudeDirectories, confirmClaudeModel} from "./claude-effort.js";
-import {claudeResultSchema, type ClaudeQueryFactory} from "./claude-runtime.js";
+import {claudeResultSchema, claudeSystemPrompt, type ClaudeQueryFactory} from "./claude-runtime.js";
 import {NativeProcess} from "./native-process.js";
-import {adapterMcpServers, assertCliMcpAttachmentProxied, nativeInstructions} from "./shared.js";
+import {adapterMcpServers, assertCliMcpAttachmentProxied} from "./shared.js";
 import {claudeNativeModel, selectedEffort} from "./native-turn.js";
 import {measuredContext, unavailableContext} from "./native-context.js";
 import {retainedContent, retainedFinalText, textChunks} from "./content-projection.js";
@@ -442,8 +442,7 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
       model: claudeNativeModel(this.#selection!), ...(effort ? {effort} : {}),
       ...(this.#outputSchema ? {outputFormat: {type: "json_schema" as const, schema: this.#outputSchema}} : {}),
       env: {...process.env, ...this.start.provider.env, ...(this.start.provider.home ? {CLAUDE_CONFIG_DIR: this.start.provider.home} : {})},
-      systemPrompt: typeof this.start.payload.instructions === "string" ? {type: "preset", preset: "claude_code", append: this.start.payload.instructions}
-        : nativeInstructions(this.start.payload).system ?? {type: "preset", preset: "claude_code"}, settingSources: [], settings: {disableAllHooks: true,
+      systemPrompt: claudeSystemPrompt(this.start.payload.instructions), settingSources: [], settings: {disableAllHooks: true,
         // Session-scoped permission directories; confirmed through settings readback before use.
         ...(this.#directories.length ? {permissions: {additionalDirectories: [...this.#directories]}} : {})},
       persistSession: true, ...(this.start.nativeConversation && !this.start.nativeConversation.fresh ? {resume: this.nativeId} : {sessionId: this.nativeId}),

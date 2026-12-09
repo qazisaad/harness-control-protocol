@@ -24,7 +24,7 @@ test("prompt context excludes privileged roles, native-history claims and oversi
 test("manager prepares bounded context once in user input, preserves instructions and omits it on unrelated turns", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "hcp-prompt-context-"));
   const calls: HarnessAdapterTurnInput[] = [];
-  const adapter: HarnessAdapter = {driverKind: "example.context", promptContextInputs: true, instructionRoles: ["system"],
+  const adapter: HarnessAdapter = {driverKind: "example.context", promptContextInputs: true, instructionPlacements: ["append"],
     async probe() {return {driver_kind: "example.context", installed: true, available: true, models: []};}, async validateStart() {},
     async startSession() {return {adapter_session_id: "native"};}, async sendTurn(input) {
       calls.push(input); return [{event_type: "turn.completed", turn_id: input.payload.turn_id, data: {final_output: {final_text: "ok"}}}];
@@ -33,7 +33,7 @@ test("manager prepares bounded context once in user input, preserves instruction
   const manager = new HarnessSessionManager(config, {adapterRegistry: new HarnessAdapterRegistry([adapter])});
   try {
     await manager.startSession({session_id: "session", workspace_id: "workspace", provider_instance_id: "provider", driver_kind: adapter.driverKind, cwd,
-      sandbox_mode: "read_only", approval_policy: "ask", continue_session: false, model_selection: {model: "model"}, mcp_servers: [], instructions: {system: "Authorized app instructions"}});
+      sandbox_mode: "read_only", approval_policy: "ask", continue_session: false, model_selection: {model: "model"}, mcp_servers: [], instructions: {text: "Authorized app instructions", placement: "append"}});
     const context = harnessPromptContextSchema.parse({delivery: "prompt_context", messages: [{role: "user", content: 'Earlier request with "quotes"'}, {role: "assistant", content: "Earlier answer"}]});
     const events = await manager.sendTurn({session_id: "session", turn_id: "context", input: "Continue", context});
     const prepared = events.find(event => event.event_type === "context.input.prepared")!;
@@ -42,7 +42,7 @@ test("manager prepares bounded context once in user input, preserves instruction
       byte_length: Buffer.byteLength(encoded), context_hash: createHash("sha256").update(encoded).digest("hex")});
     assert.equal(prepared.turn_id, "context");
     assert.equal(calls[0]!.payload.input.split(encoded).length, 2);
-    assert.deepEqual(calls[0]!.startPayload.instructions, {system: "Authorized app instructions"});
+    assert.deepEqual(calls[0]!.startPayload.instructions, {text: "Authorized app instructions", placement: "append"});
     assert.equal(calls[0]!.startPayload.approval_policy, "ask");
     assert.equal(calls[0]!.startPayload.sandbox_mode, "read_only");
     const unrelated = await manager.sendTurn({session_id: "session", turn_id: "plain", input: "Plain"});

@@ -24,7 +24,7 @@ for (const scenario of ["approval", "question", "session-approval"] as const) te
   let runner = manager();
   const start = (id: string, resume: boolean): HcpSessionStartPayload => ({session_id: id, workspace_id: "workspace", cwd,
     provider_instance_id: "opencode", driver_kind: "opencode", model_selection: {model: "anthropic/claude"}, sandbox_mode: "danger_full_access",
-    approval_policy: "ask", continue_session: resume, continuation_group_key: "conversation", mcp_servers: [], instructions: {system: "Application system instructions"},
+    approval_policy: "ask", continue_session: resume, continuation_group_key: "conversation", mcp_servers: [], instructions: {text: "Application system instructions", placement: "append"},
     ...(interactive ? {execution_profile: "interactive"} : {})});
   try {
     const events: HcpHarnessEventPayload[] = [...await runner.startSession(start("first-session", false))];
@@ -168,7 +168,7 @@ for (const drift of ["system", "session"] as const) test(`OpenCode rejects ${dri
   try {
     await runner.startSession({session_id: "session", workspace_id: "workspace", cwd, provider_instance_id: "opencode", driver_kind: "opencode",
       model_selection: {model: "anthropic/claude"}, sandbox_mode: "danger_full_access", approval_policy: "ask", continue_session: false,
-      instructions: {system: "Application instructions"}, mcp_servers: []});
+      instructions: {text: "Application instructions", placement: "append"}, mcp_servers: []});
     const events = await runner.sendTurn({session_id: "session", turn_id: "turn", input: "hello"});
     assert.equal(events.filter(event => event.event_type === "turn.completed").length, 0);
     const terminal = events.filter(event => event.event_type === "turn.failed");

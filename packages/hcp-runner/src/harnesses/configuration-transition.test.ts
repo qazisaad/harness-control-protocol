@@ -17,7 +17,7 @@ async function fixture(mode: "confirmed" | "missing" | "wrong-policy" | "history
   const profiles = [{id: "interactive", runtime_lifetime: "session" as const, native_work: false, session_events: false,
     empty_conversation: emptyConversation, idle_configuration_transition: true, idle_mcp_catalog_transition: true, native_approval_review: true}];
   const adapter: HarnessAdapter = {driverKind: "example", ...(emptyConversation ? {emptyConversation: true as const} : {}), liveHistoryRead: true, executionProfiles: profiles,
-    instructionRoles: ["system"], configurationInheritance: {hooks: false}, conversationOperations: ["read"],
+    instructionPlacements: ["append", "replace"], configurationInheritance: {hooks: false}, conversationOperations: ["read"],
     async probe() {return {driver_kind: "example", installed: true, available: true, models: []};}, async validateStart() {},
     async startSession(input) {
       if (input.payload.conversation_transition) {
@@ -48,7 +48,7 @@ async function fixture(mode: "confirmed" | "missing" | "wrong-policy" | "history
       adapterAttachment: {name: attachment.name, transport: "streamable_http", url: attachment.url, headers: {}}})});
   const source: HcpSessionStartPayload = {session_id: "source", workspace_id: "workspace", cwd, provider_instance_id: "provider", driver_kind: "example",
     model_selection: {model: "fixture"}, approval_policy: "ask", sandbox_mode: "read_only", continue_session: false,
-    execution_profile: "interactive", continuation_group_key: "conversation", mcp_servers: [], instructions: {system: "Application instructions"}};
+    execution_profile: "interactive", continuation_group_key: "conversation", mcp_servers: [], instructions: {text: "Application instructions", placement: "append"}};
   await manager.startSession(source);
   if (!emptyConversation) await manager.sendTurn({session_id: "source", turn_id: "seed", input: "Establish retained conversation"});
   const target: HcpSessionStartPayload = {...source, session_id: "target", continue_session: true, approval_policy: "auto_edits", sandbox_mode: "workspace_write",
@@ -65,7 +65,9 @@ for (const emptyConversation of [false, true]) test(`idle configuration replacem
     await assert.rejects(f.manager.startSession(f.target), /already has an active session/);
     assert.equal(f.transitions, 0);
     await f.manager.stopSession("source", "transition-source-closed");
-    await assert.rejects(f.manager.startSession({...f.target, session_id: "invalid-instructions", instructions: {system: "Changed instructions"}}), /Retained instructions, inheritance/);
+    await assert.rejects(f.manager.startSession({...f.target, session_id: "invalid-instructions", instructions: {text: "Changed instructions", placement: "append"}}), /Retained instructions, inheritance/);
+    // Placement is part of the retained binding: the same text cannot switch from append to replace.
+    await assert.rejects(f.manager.startSession({...f.target, session_id: "invalid-placement", instructions: {text: "Application instructions", placement: "replace"}}), /Retained instructions, inheritance/);
     await assert.rejects(f.manager.startSession({...f.target, session_id: "invalid-history", conversation_transition: {...f.target.conversation_transition!, expected_history_hash: "c".repeat(64)}}), /Read current native history/);
     assert.equal(f.transitions, 0);
     const events = await f.manager.startSession(f.target);
@@ -169,7 +171,7 @@ test(`MCP catalog replacement preserves authority and quarantines missing native
     const authority = f.store.getNativeConversation("conversation")!.configuration_authority_hash;
     const base = f.store.getNativeConversation("conversation")!.configuration_base_hash;
     await f.manager.stopSession("source", "catalog-source-closed");
-    await assert.rejects(f.manager.startSession({...target, session_id: "wrong-authority", instructions: {system: "Other instructions"}}), /retain the verified/);
+    await assert.rejects(f.manager.startSession({...target, session_id: "wrong-authority", instructions: {text: "Other instructions", placement: "append"}}), /retain the verified/);
     await assert.rejects(f.manager.startSession({...target, session_id: "implicit-change",
       conversation_transition: {...target.conversation_transition, change: "policy"}}), /Retained instructions, inheritance/);
     assert.equal(f.transitions, 0);
