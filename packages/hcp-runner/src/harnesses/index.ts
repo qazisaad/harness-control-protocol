@@ -952,6 +952,10 @@ export class HarnessSessionManager {
     return this.#stateStore.retainedEventRanges();
   }
 
+  commitEvents(cursor: HostResumeCursor, source: "committed" | "resume"): void {
+    this.#stateStore.commitEvents(cursor, source);
+  }
+
   replayEventsAfter(cursor: HostResumeCursor): HarnessReplayResult {
     const events: HcpHarnessEventPayload[] = [];
     const unavailable: HcpHostReplayUnavailablePayload[] = [];

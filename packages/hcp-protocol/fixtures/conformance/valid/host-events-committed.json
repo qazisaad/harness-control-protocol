@@ -1,0 +1,14 @@
+{
+  "id": "message-host-events-committed",
+  "type": "host.events.committed",
+  "version": "hcp.v0",
+  "sent_at": "2026-01-01T00:00:01.000Z",
+  "payload": {
+    "sessions": [
+      {
+        "session_id": "session-1",
+        "last_event_sequence": 40
+      }
+    ]
+  }
+}

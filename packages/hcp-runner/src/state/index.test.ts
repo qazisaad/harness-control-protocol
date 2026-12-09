@@ -6,7 +6,7 @@ import { describe, it } from "node:test";
 
 import type { HcpHarnessEventPayload } from "@harness-control/protocol";
 
-import { JsonRunnerStateStore } from "./index.js";
+import { JsonRunnerStateStore, MemoryRunnerStateStore } from "./index.js";
 
 describe("JsonRunnerStateStore", () => {
   it("startup cleanup cannot discard a pending native root admission when the child inventory is empty", async () => {
@@ -51,6 +51,39 @@ describe("JsonRunnerStateStore", () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it("keeps events the control plane has not committed once it confirms commits", () => {
+    const store = new MemoryRunnerStateStore({ eventRetentionPerSession: 2, maxUncommittedEventsPerSession: 5 });
+    store.commitEvents({ sessions: [{ session_id: "session-1", last_event_sequence: 1 }] }, "committed");
+    for (let sequence = 1; sequence <= 5; sequence += 1) store.appendEvent(createEvent(sequence));
+
+    // Events 2-5 are uncommitted, so a reconnect at cursor 1 can still replay them.
+    assert.deepEqual(store.replayEventsAfter("session-1", 1)?.map(event => event.sequence), [2, 3, 4, 5]);
+
+    store.commitEvents({ sessions: [{ session_id: "session-1", last_event_sequence: 4 }] }, "committed");
+    assert.deepEqual(store.retainedEventRanges(), {
+      sessions: [{ session_id: "session-1", first_event_sequence: 4, last_event_sequence: 5 }],
+    });
+    // An older cursor never moves retention backwards.
+    store.commitEvents({ sessions: [{ session_id: "session-1", last_event_sequence: 2 }] }, "committed");
+    assert.deepEqual(store.replayEventsAfter("session-1", 4)?.map(event => event.sequence), [5]);
+  });
+
+  it("bounds uncommitted events and keeps the plain window for control planes that never commit", () => {
+    const committing = new MemoryRunnerStateStore({ eventRetentionPerSession: 2, maxUncommittedEventsPerSession: 3 });
+    committing.commitEvents({ sessions: [] }, "committed");
+    for (let sequence = 1; sequence <= 5; sequence += 1) committing.appendEvent(createEvent(sequence));
+    assert.deepEqual(committing.retainedEventRanges(), {
+      sessions: [{ session_id: "session-1", first_event_sequence: 3, last_event_sequence: 5 }],
+    });
+
+    const resumeOnly = new MemoryRunnerStateStore({ eventRetentionPerSession: 2 });
+    resumeOnly.commitEvents({ sessions: [{ session_id: "session-1", last_event_sequence: 0 }] }, "resume");
+    for (let sequence = 1; sequence <= 5; sequence += 1) resumeOnly.appendEvent(createEvent(sequence));
+    assert.deepEqual(resumeOnly.retainedEventRanges(), {
+      sessions: [{ session_id: "session-1", first_event_sequence: 4, last_event_sequence: 5 }],
+    });
   });
 
   it("persists command receipts across restart and expires them only after the 24-hour contract", async () => {
