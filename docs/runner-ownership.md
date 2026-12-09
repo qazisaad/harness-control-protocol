@@ -27,13 +27,26 @@ port reservation, or periodic lock maintenance. Do not delete `.owner` files:
 replacing a locked inode would defeat exclusion. These files belong on the local
 machine's filesystem, not a shared multi-machine runner home.
 
-The existing `runner.json.lock` is retained as a marker to keep older `connect`
-commands out while the new runner is active. Metadata is published atomically,
-so a new process cannot leave an empty marker between creation and writing its
-PID. New markers have validated version/PID/token metadata; the OS lock is the
-authority, and a stale marker is replaced even if its PID has been reused.
-Normal release removes only that owner's matching marker while still holding the
-OS lock. Release is idempotent.
+The existing `runner.json.lock` is retained as a strict v1 marker (`version`, `pid`,
+`token`) to keep older `connect` commands out while the new runner is active. Metadata is
+published atomically, so a new process cannot leave an empty marker between creation and
+writing its PID. New markers have validated version/PID/token metadata; the OS lock is
+the authority, and a stale marker is replaced even if its PID has been reused. Normal
+release removes only that owner's matching marker while still holding the OS lock. Release
+is idempotent.
+
+Beside `runner.json.lock`, the owner also atomically publishes `runner.owner.json` bound
+to the same `token` with owner provenance (`mode`: `"service" | "terminal" | "detached"`,
+optional `service_name` injected via `HCP_RUNNER_SERVICE_NAME`, `has_tty`, and
+`started_at`). During `setup` and `service install`, if the connection lock is still held
+after unloading the OS service:
+- An orphaned `service` or `detached` runner (including pre-upgrade headless runners whose
+  `ps` check confirms an HCP runner with no controlling TTY) is automatically stopped with
+  `SIGTERM` (escalating to `SIGKILL` only after the drain timeout and re-verification) so
+  the background service can take over cleanly.
+- An interactive `terminal` runner is not silently killed; the error reports its PID and
+  TTY and accepts `--replace` to stop it explicitly.
+- An unrelated process (reused PID whose command is not an HCP runner) is never signaled.
 
 For a marker left by published 0.3.0, recovery checks its positive PID and proceeds
 only when the OS reports that process does not exist. A live/reused PID,

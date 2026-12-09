@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 
 import { loadRunnerConfig } from "../config/index.js";
 import { savedConfigPath } from "../connect.js";
-import { ConnectionOwnership, connectionDirectory } from "../ownership.js";
+import { ConnectionOwnership, connectionDirectory, inspectConnectionOwner, probeConnectionOwner } from "../ownership.js";
 import { loadRunnerCredential, normalizeControlPlaneUrl } from "../pairing/index.js";
 import type { ProviderPackageInstaller } from "../provider-setup/index.js";
 import { runnerLogPath, serviceName } from "./definition.js";
@@ -19,6 +19,19 @@ export class RunnerServiceError extends Error {
   override name = "RunnerServiceError";
 }
 
+export type ProcessInspection = {
+  alive: boolean;
+  /** True only when the live process command line matches an HCP runner. */
+  isHcpRunner: boolean;
+  /** Controlling terminal name (e.g. `ttys004`), or `undefined` when detached/headless. */
+  tty?: string;
+};
+
+export type ServiceLifecycleOptions = {
+  /** Also stop an interactive terminal runner holding this connection. */
+  replace?: boolean | undefined;
+};
+
 export type RunnerServiceContext = {
   home: string;
   manager: ServiceManager;
@@ -33,13 +46,124 @@ export type RunnerServiceContext = {
   readyTimeoutMs?: number;
   /** How long a stopping runner may keep finishing its agent turns; defaults to the service stop timeout. */
   stopTimeoutMs?: number;
+  /** Process inspector used before auto-recovering an unmanaged runner lock. */
+  inspectProcess?: (pid: number) => Promise<ProcessInspection>;
+  /** Process signal sender used when auto-recovering an unmanaged runner lock. */
+  signalProcess?: (pid: number, signal: NodeJS.Signals) => void;
   log: (message: string) => void;
 };
 
 const READY_TIMEOUT_MS = 90_000;
 const READY_POLL_MS = 500;
+const FORCE_KILL_WAIT_MS = 2_000;
+const HCP_RUNNER_COMMAND_RE = /@harness-control\/runner\b|\bhcp-runner\b|packages\/hcp-runner\/(?:dist|src)\/index\.[jt]s\b/;
 
 const stopTimeoutOf = (context: RunnerServiceContext): number => context.stopTimeoutMs ?? SERVICE_STOP_TIMEOUT_SECONDS * 1000;
+
+function pollIntervalMs(timeoutMs: number): number {
+  return Math.min(READY_POLL_MS, Math.max(25, Math.floor(timeoutMs / 10)));
+}
+
+export async function inspectProcessWithPs(exec: ServiceCommandRunner, pid: number): Promise<ProcessInspection> {
+  const result = await exec("ps", ["-p", String(pid), "-o", "tty=,args="]);
+  const line = result.stdout.trim();
+  if (result.code !== 0 || !line) return { alive: false, isHcpRunner: false };
+  const match = /^(\S+)\s+([\s\S]+)$/.exec(line);
+  if (!match) return { alive: true, isHcpRunner: false };
+  const rawTty = match[1]!;
+  const command = match[2]!;
+  const tty = rawTty === "??" || rawTty === "?" || rawTty === "-" ? undefined : rawTty;
+  return { alive: true, isHcpRunner: HCP_RUNNER_COMMAND_RE.test(command), ...(tty ? { tty } : {}) };
+}
+
+function sendSignal(context: RunnerServiceContext, pid: number, signal: NodeJS.Signals): void {
+  const signaler = context.signalProcess ?? ((targetPid, sig) => { process.kill(targetPid, sig); });
+  try { signaler(pid, signal); }
+  catch (error: unknown) {
+    if (error instanceof Error && "code" in error && error.code === "ESRCH") return;
+    throw error;
+  }
+}
+
+async function waitForConnectionFree(directory: string, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  const interval = pollIntervalMs(timeoutMs);
+  for (;;) {
+    const ownership = ConnectionOwnership.acquire(directory);
+    if (ownership !== "already_running") {
+      ownership.release();
+      return true;
+    }
+    if (Date.now() >= deadline) return false;
+    await new Promise(resolve => setTimeout(resolve, interval));
+  }
+}
+
+/**
+ * Ensures no process holds the connection lock before service lifecycle mutations.
+ * Automatically stops orphaned service or detached background runners, while refusing
+ * to interrupt an active interactive terminal runner unless `replace` is explicitly set.
+ */
+async function ensureConnectionFree(context: RunnerServiceContext, service: ConnectionService, options: { replace?: boolean | undefined; refuseTerminal?: boolean | undefined } = {}): Promise<void> {
+  await stopService(context, service);
+  const ownership = ConnectionOwnership.acquire(service.directory);
+  if (ownership !== "already_running") {
+    ownership.release();
+    return;
+  }
+
+  const owner = inspectConnectionOwner(service.directory);
+  if (!owner) {
+    throw new RunnerServiceError("Another HCP process is holding this connection, but its lock metadata could not be read. Stop that process, then retry.");
+  }
+
+  const inspect = context.inspectProcess ?? (pid => inspectProcessWithPs(context.exec, pid));
+  // Never signal our own process (e.g., in-process callers or tests holding the lock).
+  if (owner.pid === process.pid) {
+    if (owner.mode === "terminal" || owner.mode === undefined) {
+      throw new RunnerServiceError(`HCP is running in a terminal for this server (pid ${owner.pid}). Press Ctrl+C there, or re-run with --replace to stop it automatically.`);
+    }
+    throw new RunnerServiceError(`This process (pid ${owner.pid}) already holds the connection lock for this server.`);
+  }
+
+  const proc = await inspect(owner.pid);
+  if (!proc.alive) {
+    if (await waitForConnectionFree(service.directory, Math.min(1_000, stopTimeoutOf(context)))) return;
+    throw new RunnerServiceError(`Connection lock for pid ${owner.pid} did not clear after the process exited. Retry setup.`);
+  }
+
+  const isTerminal = owner.mode === "terminal" || (owner.mode === undefined && proc.tty !== undefined);
+  if (isTerminal && !options.replace) {
+    if (options.refuseTerminal === false) return;
+    const where = proc.tty ? ` (pid ${owner.pid} on ${proc.tty})` : ` (pid ${owner.pid})`;
+    throw new RunnerServiceError(`HCP is running in a terminal for this server${where}. Press Ctrl+C there, or re-run with --replace to stop it automatically.`);
+  }
+
+  if (!proc.isHcpRunner) {
+    throw new RunnerServiceError(`Process ${owner.pid} is holding this connection lock, but it does not look like an HCP runner. Stop it manually, then retry.`);
+  }
+
+  if (isTerminal) {
+    context.log(`Stopping terminal HCP runner (pid ${owner.pid}${proc.tty ? ` on ${proc.tty}` : ""}) so the background service can take over …`);
+  } else {
+    context.log(`Found unmanaged background HCP runner (pid ${owner.pid}); stopping it so the background service can take over …`);
+  }
+
+  sendSignal(context, owner.pid, "SIGTERM");
+  const stopTimeout = stopTimeoutOf(context);
+  if (await waitForConnectionFree(service.directory, stopTimeout)) return;
+
+  // Escalate to SIGKILL only after re-verifying the PID still belongs to an HCP runner.
+  const stillRunning = await inspect(owner.pid);
+  if (stillRunning.alive && stillRunning.isHcpRunner) {
+    sendSignal(context, owner.pid, "SIGKILL");
+    if (await waitForConnectionFree(service.directory, Math.min(FORCE_KILL_WAIT_MS, stopTimeout))) return;
+  } else if (await waitForConnectionFree(service.directory, Math.min(500, stopTimeout))) {
+    return;
+  }
+
+  throw new RunnerServiceError(`Unmanaged HCP runner (pid ${owner.pid}) did not stop within ${Math.max(1, Math.round(stopTimeout / 1000))} seconds. Stop it manually, then retry.`);
+}
 
 type ConnectionService = { directory: string; name: string; logPath: string };
 
@@ -108,7 +232,7 @@ function describeState(state: ServiceState): string {
  * Registers the connection `connect` already saved and approved as a per-user background service,
  * then keeps it only if it connects. The terminal runner must be stopped first: one runner per connection.
  */
-export async function installService(context: RunnerServiceContext, controlPlaneUrl: string): Promise<void> {
+export async function installService(context: RunnerServiceContext, controlPlaneUrl: string, options: ServiceLifecycleOptions = {}): Promise<void> {
   const url = normalizeControlPlaneUrl(controlPlaneUrl);
   const directory = connectionDirectory(url, context.home);
   const configPath = await savedConfigPath(directory);
@@ -119,13 +243,9 @@ export async function installService(context: RunnerServiceContext, controlPlane
   }
   const service = serviceFor(context, directory);
   const manager = context.manager;
-  // Reinstalling replaces the running service; any other owner is a terminal runner.
-  await stopService(context, service);
-  const ownership = ConnectionOwnership.acquire(directory);
-  if (ownership === "already_running") {
-    throw new RunnerServiceError("HCP is running in a terminal for this server. Press Ctrl+C in that terminal, then run this command again; the background service replaces it.");
-  }
-  ownership.release();
+  // Reinstalling replaces the running service and auto-recovers orphaned/detached runners;
+  // an interactive terminal runner requires explicit `--replace`.
+  await ensureConnectionFree(context, service, { replace: options.replace });
 
   const runtime = runtimeOf(context);
   const version = await runtime.current() ?? context.runnerVersion;
@@ -166,16 +286,12 @@ async function stopService(context: RunnerServiceContext, service: ConnectionSer
 }
 
 /** Pair under connection ownership, then use the existing verified runtime update/install lifecycle. */
-export async function setupService(context: RunnerServiceContext, controlPlaneUrl: string, prepare: () => Promise<number>): Promise<void> {
+export async function setupService(context: RunnerServiceContext, controlPlaneUrl: string, prepare: () => Promise<number>, options: ServiceLifecycleOptions = {}): Promise<void> {
   const url = normalizeControlPlaneUrl(controlPlaneUrl);
   const service = serviceFor(context, connectionDirectory(url, context.home));
   const previousState = await context.manager.state(service.name);
   const wasLoaded = previousState.kind !== "not_loaded";
-  await stopService(context, service);
-  // A terminal runner is not ours to stop or silently replace.
-  const ownership = ConnectionOwnership.acquire(service.directory);
-  if (ownership === "already_running") throw new RunnerServiceError("HCP is running in a terminal for this server. Press Ctrl+C there, then run setup again.");
-  ownership.release();
+  await ensureConnectionFree(context, service, { replace: options.replace });
   try {
     if (await prepare() !== 0) throw new RunnerServiceError("Connection setup did not complete. The background service was not changed.");
   } finally {
@@ -184,14 +300,14 @@ export async function setupService(context: RunnerServiceContext, controlPlaneUr
   }
   const current = await runtimeOf(context).current();
   if (current && current !== context.runnerVersion) await updateRunner(context, context.runnerVersion);
-  await installService(context, url);
+  await installService(context, url, options);
 }
 
 export async function uninstallService(context: RunnerServiceContext, controlPlaneUrl: string): Promise<void> {
   const url = normalizeControlPlaneUrl(controlPlaneUrl);
   const service = serviceFor(context, connectionDirectory(url, context.home));
   const definitionPath = context.manager.definitionPath(service.name);
-  await stopService(context, service);
+  await ensureConnectionFree(context, service, { replace: false, refuseTerminal: false });
   await rm(definitionPath, { force: true });
   context.log(`Stopped and removed the background service for ${url}. Your setup is saved; run \`hcp-runner connect ${url}\` to connect in a terminal.`);
 }
@@ -204,6 +320,13 @@ export async function serviceStatus(context: RunnerServiceContext, controlPlaneU
   context.log(`Background service for ${url}: ${describeState(state)}.`);
   context.log(`Runtime: ${await runtimeOf(context).current() ?? "not installed"}`);
   if (ready && state.kind === "running" && ready.pid === state.pid) context.log(`Connected as HCP ${ready.version} since ${ready.connected_at}.`);
+  if (state.kind !== "running") {
+    const probe = probeConnectionOwner(service.directory);
+    if (probe.locked) {
+      const detail = probe.owner ? `pid ${probe.owner.pid}${probe.owner.mode ? `, ${probe.owner.mode}` : ""}` : "unknown pid";
+      context.log(`Warning: An unmanaged HCP runner (${detail}) is holding this connection outside the background service. Run \`hcp-runner setup ${url}\` to recover.`);
+    }
+  }
   context.log(`Logs: ${service.logPath}`);
   return state;
 }

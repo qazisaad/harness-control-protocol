@@ -1,6 +1,7 @@
 import { basename, join } from "node:path";
 
 import { SERVICE_STOP_TIMEOUT_SECONDS } from "../host/drain.js";
+import { HCP_RUNNER_SERVICE_NAME_ENV } from "../ownership.js";
 
 /** Everything a background service definition contains. All paths are absolute. */
 export type ServiceSpec = {
@@ -65,6 +66,8 @@ ${programArguments(spec).map(argument => `    ${string(argument)}`).join("\n")}
   <dict>
     <key>PATH</key>
     ${string(spec.path)}
+    <key>${HCP_RUNNER_SERVICE_NAME_ENV}</key>
+    ${string(spec.name)}
   </dict>
   <key>RunAtLoad</key>
   <true/>
@@ -116,6 +119,7 @@ Type=simple
 ExecStart=${programArguments(spec).map(word => systemdWord(word)).join(" ")}
 WorkingDirectory=${systemdPath(spec.workingDirectory)}
 Environment=${systemdWord(`PATH=${spec.path}`, false)}
+Environment=${systemdWord(`${HCP_RUNNER_SERVICE_NAME_ENV}=${spec.name}`, false)}
 Restart=on-failure
 RestartSec=10
 TimeoutStopSec=${SERVICE_STOP_TIMEOUT_SECONDS}

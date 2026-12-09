@@ -8,6 +8,35 @@ import { normalizeControlPlaneUrl } from "./pairing/index.js";
 
 const ownerSchema = z.object({ version: z.literal(1), pid: z.number().int().positive(), token: z.string().uuid() }).strict();
 
+export const HCP_RUNNER_SERVICE_NAME_ENV = "HCP_RUNNER_SERVICE_NAME";
+
+export type ConnectionOwnerMode = "service" | "terminal" | "detached";
+
+const provenanceSchema = z.object({
+  version: z.literal(1),
+  pid: z.number().int().positive(),
+  token: z.string().uuid(),
+  mode: z.enum(["service", "terminal", "detached"]),
+  service_name: z.string().min(1).optional(),
+  has_tty: z.boolean(),
+  started_at: z.string().min(1),
+}).strict();
+
+export type ConnectionOwnerInfo = {
+  pid: number;
+  token: string;
+  mode?: ConnectionOwnerMode;
+  serviceName?: string;
+  hasTty?: boolean;
+  startedAt?: string;
+};
+
+export type ConnectionOwnerOptions = {
+  mode?: ConnectionOwnerMode;
+  serviceName?: string;
+  hasTty?: boolean;
+};
+
 export const ALREADY_RUNNING = "HCP is already running for this server. Check the connection status in your app. To restart a terminal connection, press Ctrl+C in that terminal, then run this command again. For a background service, use `hcp-runner service status <control-plane-url>`.";
 
 export function connectionDirectory(controlPlaneUrl: string, home: string = homedir()): string {
@@ -53,25 +82,99 @@ function checkLegacyOwner(marker: string, path: string): void {
   throw new Error(`An older HCP runner may still be running (process ${parsed}). Press Ctrl+C in its terminal, then run this command again. No files were removed.`);
 }
 
+function resolveProvenance(pid: number, token: string, options?: ConnectionOwnerOptions): string {
+  const envServiceName = process.env[HCP_RUNNER_SERVICE_NAME_ENV]?.trim() || undefined;
+  const serviceName = options?.serviceName ?? envServiceName;
+  const hasTty = options?.hasTty ?? (serviceName ? false : Boolean(process.stdin.isTTY || process.stdout.isTTY));
+  const mode: ConnectionOwnerMode = options?.mode ?? (serviceName ? "service" : hasTty ? "terminal" : "detached");
+  return JSON.stringify({
+    version: 1,
+    pid,
+    token,
+    mode,
+    ...(serviceName ? { service_name: serviceName } : {}),
+    has_tty: hasTty,
+    started_at: new Date().toISOString(),
+  });
+}
+
+function writeAtomic(path: string, content: string): void {
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, content, { flag: "wx", mode: 0o600 });
+    renameSync(temporary, path);
+  } finally {
+    if (existsSync(temporary)) unlinkSync(temporary);
+  }
+}
+
+/** Reads the current lock holder's metadata without mutating any lock files. */
+export function inspectConnectionOwner(directory: string): ConnectionOwnerInfo | undefined {
+  const rawMarker = readMarker(join(directory, "runner.json.lock"));
+  if (rawMarker === undefined) return undefined;
+  let parsedMarker: unknown;
+  try { parsedMarker = JSON.parse(rawMarker); }
+  catch { return undefined; }
+  const marker = ownerSchema.safeParse(parsedMarker);
+  if (!marker.success) return undefined;
+
+  const info: ConnectionOwnerInfo = { pid: marker.data.pid, token: marker.data.token };
+  const rawProvenance = readMarker(join(directory, "runner.owner.json"));
+  if (rawProvenance !== undefined) {
+    try {
+      const provenance = provenanceSchema.safeParse(JSON.parse(rawProvenance));
+      if (provenance.success && provenance.data.token === marker.data.token && provenance.data.pid === marker.data.pid) {
+        info.mode = provenance.data.mode;
+        if (provenance.data.service_name) info.serviceName = provenance.data.service_name;
+        info.hasTty = provenance.data.has_tty;
+        info.startedAt = provenance.data.started_at;
+      }
+    } catch {
+      // Ignore malformed sidecar provenance; pid/token from runner.json.lock remain authoritative.
+    }
+  }
+  return info;
+}
+
+/** Side-effect-free probe of whether another live process currently holds the OS connection lock. */
+export function probeConnectionOwner(directory: string): { locked: false } | { locked: true; owner?: ConnectionOwnerInfo } {
+  const ownerPath = join(directory, "runner.owner");
+  if (!existsSync(ownerPath)) return { locked: false };
+  const fd = takeLock(ownerPath);
+  if (fd !== undefined) {
+    closeSync(fd);
+    return { locked: false };
+  }
+  const owner = inspectConnectionOwner(directory);
+  return owner ? { locked: true, owner } : { locked: true };
+}
+
 export class ConnectionOwnership {
   readonly #fd: number;
   readonly #markerPath: string;
   readonly #marker: string;
+  readonly #provenancePath: string;
+  readonly #provenance: string;
   #released = false;
 
-  private constructor(fd: number, markerPath: string, marker: string) {
+  private constructor(fd: number, markerPath: string, marker: string, provenancePath: string, provenance: string) {
     this.#fd = fd;
     this.#markerPath = markerPath;
     this.#marker = marker;
+    this.#provenancePath = provenancePath;
+    this.#provenance = provenance;
     process.once("exit", this.release);
   }
 
-  static acquire(directory: string): ConnectionOwnership | "already_running" {
+  static acquire(directory: string, options?: ConnectionOwnerOptions): ConnectionOwnership | "already_running" {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     const fd = takeLock(join(directory, "runner.owner"));
     if (fd === undefined) return "already_running";
+    const token = randomUUID();
     const markerPath = join(directory, "runner.json.lock");
-    const marker = JSON.stringify({ version: 1, pid: process.pid, token: randomUUID() });
+    const provenancePath = join(directory, "runner.owner.json");
+    const marker = JSON.stringify({ version: 1, pid: process.pid, token });
+    const provenance = resolveProvenance(process.pid, token, options);
     const temporary = `${markerPath}.${randomUUID()}.tmp`;
     try {
       const prior = readMarker(markerPath);
@@ -88,7 +191,9 @@ export class ConnectionOwnership {
         renameSync(temporary, markerPath);
         console.log("Recovered the previous HCP connection. Reusing saved setup.");
       }
-      return new ConnectionOwnership(fd, markerPath, marker);
+      // Keep runner.json.lock strictly v1 for older CLI compatibility; publish richer provenance beside it.
+      writeAtomic(provenancePath, provenance);
+      return new ConnectionOwnership(fd, markerPath, marker, provenancePath, provenance);
     } catch (error) {
       closeSync(fd);
       throw error;
@@ -102,6 +207,7 @@ export class ConnectionOwnership {
     this.#released = true;
     process.removeListener("exit", this.release);
     try {
+      if (readMarker(this.#provenancePath) === this.#provenance) unlinkSync(this.#provenancePath);
       if (readMarker(this.#markerPath) === this.#marker) unlinkSync(this.#markerPath);
     } finally { closeSync(this.#fd); }
   };

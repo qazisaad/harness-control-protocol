@@ -6,14 +6,15 @@ import { ServiceCommandError, ServiceUnsupportedPlatformError, execServiceComman
 import { RunnerRuntimeError } from "./runtime.js";
 
 export const SERVICE_USAGE = [
-  "Usage: hcp-runner service install <control-plane-url>",
+  "Usage: hcp-runner service install <control-plane-url> [--replace]",
   "       hcp-runner service uninstall <control-plane-url>",
   "       hcp-runner service status <control-plane-url>",
   "       hcp-runner update [--version x.y.z]",
 ].join("\n");
 
 type ServiceCommand =
-  | { kind: "install" | "uninstall" | "status"; controlPlaneUrl: string }
+  | { kind: "install"; controlPlaneUrl: string; replace?: boolean }
+  | { kind: "uninstall" | "status"; controlPlaneUrl: string }
   | { kind: "update"; version?: string };
 
 export function parseServiceCommand(command: "service" | "update", args: string[]): ServiceCommand {
@@ -23,7 +24,11 @@ export function parseServiceCommand(command: "service" | "update", args: string[
     throw new Error("Unknown update arguments.");
   }
   const [subcommand, url, ...rest] = args;
-  if ((subcommand === "install" || subcommand === "uninstall" || subcommand === "status") && url && !url.startsWith("--") && rest.length === 0) {
+  if (subcommand === "install" && url && !url.startsWith("--")) {
+    if (rest.length === 0) return { kind: "install", controlPlaneUrl: url };
+    if (rest.length === 1 && rest[0] === "--replace") return { kind: "install", controlPlaneUrl: url, replace: true };
+  }
+  if ((subcommand === "uninstall" || subcommand === "status") && url && !url.startsWith("--") && rest.length === 0) {
     return { kind: subcommand, controlPlaneUrl: url };
   }
   throw new Error("Unknown service command.");
@@ -49,7 +54,7 @@ export async function runServiceCommand(command: "service" | "update", args: str
     const context = createServiceContext(home, runnerVersion, dependencies);
     if (parsed.kind === "status") await serviceStatus(context, parsed.controlPlaneUrl);
     else await withServiceOperation(home, async () => {
-      if (parsed.kind === "install") await installService(context, parsed.controlPlaneUrl);
+      if (parsed.kind === "install") await installService(context, parsed.controlPlaneUrl, parsed.replace ? { replace: true } : {});
       else if (parsed.kind === "uninstall") await uninstallService(context, parsed.controlPlaneUrl);
       else if (parsed.kind === "update") await updateRunner(context, parsed.version);
     });

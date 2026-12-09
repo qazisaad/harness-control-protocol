@@ -1,18 +1,18 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { describe, it, mock } from "node:test";
 
-import { connectionDirectory } from "../ownership.js";
-import { ConnectionOwnership } from "../ownership.js";
+import { ConnectionOwnership, connectionDirectory, type ConnectionOwnerOptions } from "../ownership.js";
 import { writeRunnerCredentials } from "../pairing/index.js";
 import type { ProviderPackageInstaller } from "../provider-setup/index.js";
 import { launchdPlist, serviceName, systemdUnit, type ServiceSpec } from "./definition.js";
 import { SERVICE_STOP_TIMEOUT_SECONDS } from "../host/drain.js";
-import { RunnerServiceError, setupService, installService, serviceStatus, uninstallService, updateRunner, type RunnerServiceContext } from "./index.js";
+import { RunnerServiceError, inspectProcessWithPs, installService, serviceStatus, setupService, uninstallService, updateRunner, type ProcessInspection, type RunnerServiceContext } from "./index.js";
 import { ServiceUnsupportedPlatformError, parseLaunchdState, parseSystemdState, serviceManager, type ServiceCommandRunner } from "./manager.js";
 import { parseServiceCommand, runServiceCommand, withServiceOperation } from "./cli.js";
 import { writeRunnerReady } from "./ready.js";
@@ -38,6 +38,7 @@ describe("service definitions", () => {
     assert.match(plist, /<key>ProcessType<\/key>\s*<string>Standard<\/string>/);
     assert.match(plist, /<key>StandardErrorPath<\/key>\s*<string>\/Users\/a&amp;b\/\.hcp-runner\/logs\/runner-0123456789abcdef\.log<\/string>/);
     assert.match(plist, /<key>PATH<\/key>\s*<string>\/opt\/homebrew\/bin:\/usr\/bin:\/bin<\/string>/);
+    assert.match(plist, /<key>HCP_RUNNER_SERVICE_NAME<\/key>\s*<string>dev\.harness-control\.runner\.0123456789abcdef<\/string>/);
     // launchd must not kill a runner that is still finishing its agent turns.
     assert.match(plist, new RegExp(`<key>ExitTimeOut</key>\\s*<integer>${SERVICE_STOP_TIMEOUT_SECONDS}</integer>`));
   });
@@ -58,6 +59,7 @@ describe("service definitions", () => {
     assert.match(unit, new RegExp(`^TimeoutStopSec=${SERVICE_STOP_TIMEOUT_SECONDS}$`, "m"));
     assert.match(unit, /^StandardOutput=append:\/Users\/a&b\/\.hcp-runner\/logs\/runner-0123456789abcdef\.log$/m);
     assert.match(unit, /^Environment="PATH=\/opt\/homebrew\/bin:\/usr\/bin:\/bin"$/m);
+    assert.match(unit, /^Environment="HCP_RUNNER_SERVICE_NAME=hcp-runner-0123456789abcdef"$/m);
     assert.match(unit, /^WantedBy=default\.target$/m);
     assert.throws(() => systemdUnit({ ...spec, configPath: "/a\nExecStartPre=/bin/evil" }), /line breaks/);
   });
@@ -73,6 +75,7 @@ describe("service definitions", () => {
 
   it("parses only the documented commands", () => {
     assert.deepEqual(parseServiceCommand("service", ["install", URL]), { kind: "install", controlPlaneUrl: URL });
+    assert.deepEqual(parseServiceCommand("service", ["install", URL, "--replace"]), { kind: "install", controlPlaneUrl: URL, replace: true });
     assert.deepEqual(parseServiceCommand("update", ["--version", "0.7.0"]), { kind: "update", version: "0.7.0" });
     assert.deepEqual(parseServiceCommand("update", []), { kind: "update" });
     for (const [command, args] of [["service", ["install"]], ["service", ["start", URL]], ["service", ["install", URL, "--x"]], ["update", ["0.7.0"]]] as const) {
@@ -189,7 +192,7 @@ describe("background service", () => {
 
   it("does not take over a terminal runner or pair while it owns the connection", async () => {
     const f = await fixture({ healthy: ["0.6.0"] });
-    const owner = ConnectionOwnership.acquire(f.directory);
+    const owner = ConnectionOwnership.acquire(f.directory, { mode: "terminal", hasTty: true });
     try {
       await assert.rejects(setupService(f.context, URL, async () => { assert.fail("must not pair"); }), /running in a terminal/);
       assert.deepEqual(f.installs, []);
@@ -240,7 +243,7 @@ describe("background service", () => {
     finally { await unpaired.cleanup(); }
 
     const busy = await fixture({ healthy: ["0.6.0"] });
-    const owner = ConnectionOwnership.acquire(busy.directory);
+    const owner = ConnectionOwnership.acquire(busy.directory, { mode: "terminal", hasTty: true });
     try {
       assert.notEqual(owner, "already_running");
       await assert.rejects(installService(busy.context, URL), /running in a terminal/);
@@ -329,5 +332,159 @@ describe("background service", () => {
       finally { error.mock.restore(); }
       assert.match(error.mock.calls.map(call => call.arguments.join(" ")).join("\n"), /not win32/);
     } finally { await f.cleanup(); }
+  });
+
+  async function spawnLockedChild(directory: string, ownerOptions?: ConnectionOwnerOptions, removeProvenance = false) {
+    const source = `
+      import { unlinkSync } from "node:fs";
+      import { join } from "node:path";
+      import { ConnectionOwnership } from ${JSON.stringify(new globalThis.URL("../ownership.ts", import.meta.url).href)};
+      const owner = ConnectionOwnership.acquire(process.argv[1], ${JSON.stringify(ownerOptions ?? {})});
+      if (owner === "already_running") process.exit(2);
+      if (${JSON.stringify(removeProvenance)}) unlinkSync(join(process.argv[1], "runner.owner.json"));
+      process.send?.({ pid: process.pid });
+      const timer = setInterval(() => {}, 1000);
+      process.once("SIGTERM", () => {
+        owner.release();
+        clearInterval(timer);
+        process.exit(0);
+      });
+    `;
+    const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", source, directory], { stdio: ["ignore", "ignore", "pipe", "ipc"] });
+    let stderr = "";
+    child.stderr!.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
+    const exited = once(child, "exit");
+    const [message] = await Promise.race([
+      once(child, "message"),
+      exited.then(() => { throw new Error(`Locked child exited early: ${stderr}`); }),
+    ]) as [{ pid: number }];
+    return {
+      pid: message.pid,
+      child,
+      exited,
+      stop: async () => {
+        if (child.exitCode === null && child.signalCode === null) {
+          child.kill("SIGKILL");
+          await exited;
+        }
+      },
+    };
+  }
+
+  it("auto-recovers an orphaned service or detached background runner during setup", async () => {
+    for (const mode of ["service", "detached"] as const) {
+      const f = await fixture({ healthy: ["0.6.0"] });
+      const orphan = await spawnLockedChild(f.directory, { mode, ...(mode === "service" ? { serviceName: f.name } : {}), hasTty: false });
+      try {
+        const inspectProcess = async (targetPid: number): Promise<ProcessInspection> => ({
+          alive: targetPid === orphan.pid && orphan.child.exitCode === null,
+          isHcpRunner: targetPid === orphan.pid,
+        });
+        await setupService({ ...f.context, stopTimeoutMs: 2_000, inspectProcess }, URL, async () => 0);
+        await orphan.exited;
+        assert.ok(f.loaded.has(f.name));
+        assert.match(f.logs.join("\n"), new RegExp(`Found unmanaged background HCP runner \\(pid ${orphan.pid}\\); stopping it`));
+      } finally {
+        await orphan.stop();
+        await f.cleanup();
+      }
+    }
+  });
+
+  it("auto-recovers a pre-upgrade headless runner that has only v1 runner.json.lock", async () => {
+    const f = await fixture({ healthy: ["0.6.0"] });
+    const orphan = await spawnLockedChild(f.directory, { mode: "detached", hasTty: false }, true);
+    try {
+      const inspectProcess = async (targetPid: number): Promise<ProcessInspection> => ({
+        alive: targetPid === orphan.pid && orphan.child.exitCode === null,
+        isHcpRunner: targetPid === orphan.pid,
+      });
+      await setupService({ ...f.context, stopTimeoutMs: 2_000, inspectProcess }, URL, async () => 0);
+      await orphan.exited;
+      assert.ok(f.loaded.has(f.name));
+    } finally {
+      await orphan.stop();
+      await f.cleanup();
+    }
+  });
+
+  it("reports PID and TTY for an interactive terminal runner and replaces it only with --replace", async () => {
+    const f = await fixture({ healthy: ["0.6.0"] });
+    const terminal = await spawnLockedChild(f.directory, { mode: "terminal", hasTty: true });
+    try {
+      const inspectProcess = async (targetPid: number): Promise<ProcessInspection> => ({
+        alive: targetPid === terminal.pid && terminal.child.exitCode === null,
+        isHcpRunner: targetPid === terminal.pid,
+        tty: "ttys004",
+      });
+      const context = { ...f.context, stopTimeoutMs: 2_000, inspectProcess };
+      await assert.rejects(
+        setupService(context, URL, async () => { assert.fail("must not pair"); }),
+        new RegExp(`running in a terminal.*pid ${terminal.pid} on ttys004.*--replace`),
+      );
+      assert.equal(terminal.child.exitCode, null, "terminal runner must stay alive without --replace");
+
+      await setupService(context, URL, async () => 0, { replace: true });
+      await terminal.exited;
+      assert.ok(f.loaded.has(f.name));
+      assert.match(f.logs.join("\n"), new RegExp(`Stopping terminal HCP runner \\(pid ${terminal.pid} on ttys004\\)`));
+    } finally {
+      await terminal.stop();
+      await f.cleanup();
+    }
+  });
+
+  it("never signals an unrelated process whose PID is recorded in the lock", async () => {
+    const f = await fixture({ healthy: ["0.6.0"] });
+    const holder = await spawnLockedChild(f.directory, { mode: "detached", hasTty: false });
+    const signals: Array<{ pid: number; signal: NodeJS.Signals }> = [];
+    try {
+      const context: RunnerServiceContext = {
+        ...f.context,
+        inspectProcess: async () => ({ alive: true, isHcpRunner: false }),
+        signalProcess: (targetPid, signal) => { signals.push({ pid: targetPid, signal }); },
+      };
+      await assert.rejects(setupService(context, URL, async () => 0), /does not look like an HCP runner/);
+      assert.deepEqual(signals, []);
+    } finally {
+      await holder.stop();
+      await f.cleanup();
+    }
+  });
+
+  it("surfaces split-brain unmanaged runners in service status", async () => {
+    const f = await fixture({ healthy: ["0.6.0"] });
+    const orphan = await spawnLockedChild(f.directory, { mode: "detached", hasTty: false });
+    try {
+      const state = await serviceStatus(f.context, URL);
+      assert.equal(state.kind, "not_loaded");
+      assert.match(f.logs.join("\n"), new RegExp(`Warning: An unmanaged HCP runner \\(pid ${orphan.pid}, detached\\) is holding this connection`));
+    } finally {
+      await orphan.stop();
+      await f.cleanup();
+    }
+  });
+
+  it("parses ps output for detached and terminal HCP runners", async () => {
+    const detached = await inspectProcessWithPs(async () => ({
+      code: 0,
+      stdout: "??       /usr/local/bin/node /Users/u/.hcp-runner/runtime/current/node_modules/@harness-control/runner/dist/index.js run --config /x/runner.json\n",
+      stderr: "",
+    }), 87471);
+    assert.deepEqual(detached, { alive: true, isHcpRunner: true });
+
+    const terminal = await inspectProcessWithPs(async () => ({
+      code: 0,
+      stdout: "ttys004  hcp-runner connect ws://127.0.0.1:8000/hcp/runner\n",
+      stderr: "",
+    }), 12345);
+    assert.deepEqual(terminal, { alive: true, isHcpRunner: true, tty: "ttys004" });
+
+    const unrelated = await inspectProcessWithPs(async () => ({
+      code: 0,
+      stdout: "??       /usr/sbin/syslogd\n",
+      stderr: "",
+    }), 130);
+    assert.deepEqual(unrelated, { alive: true, isHcpRunner: false });
   });
 });

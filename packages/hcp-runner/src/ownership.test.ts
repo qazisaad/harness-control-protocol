@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { ConnectionOwnership, acquireStateOwnership, connectionDirectory } from "./ownership.js";
+import { ConnectionOwnership, acquireStateOwnership, connectionDirectory, inspectConnectionOwner, probeConnectionOwner } from "./ownership.js";
 import { connectMachine, parseConnectOptions } from "./connect.js";
 
 const workers = new WeakMap<TestContext, { child: ChildProcess; exited: Promise<unknown[]> }[]>();
@@ -167,4 +167,41 @@ test("state ownership resolves symlink aliases and remains exclusive after faile
   release.release();
   assert.throws(() => acquireStateOwnership(state), /already in use/);
   releaseNext.release();
+});
+
+test("owner provenance is published beside strict v1 runner.json.lock and cleaned up on release", t => {
+  const path = directory(t);
+  const owner = ConnectionOwnership.acquire(path, { mode: "service", serviceName: "dev.harness-control.runner.abc", hasTty: false });
+  assert.notEqual(owner, "already_running");
+  if (owner === "already_running") return;
+  try {
+    // Older CLIs parse runner.json.lock with a strict v1 schema.
+    const lock = JSON.parse(readFileSync(join(path, "runner.json.lock"), "utf8")) as Record<string, unknown>;
+    assert.deepEqual(Object.keys(lock).sort(), ["pid", "token", "version"]);
+    assert.equal(lock.version, 1);
+    assert.equal(lock.pid, process.pid);
+
+    const info = inspectConnectionOwner(path);
+    assert.equal(info?.pid, process.pid);
+    assert.equal(info?.mode, "service");
+    assert.equal(info?.serviceName, "dev.harness-control.runner.abc");
+    assert.equal(info?.hasTty, false);
+    assert.ok(info?.startedAt);
+
+    // A mismatched sidecar token is ignored rather than trusting stale metadata.
+    writeFileSync(join(path, "runner.owner.json"), JSON.stringify({
+      version: 1,
+      pid: process.pid,
+      token: "00000000-0000-4000-8000-000000000000",
+      mode: "terminal",
+      has_tty: true,
+      started_at: new Date().toISOString(),
+    }));
+    const fallback = inspectConnectionOwner(path);
+    assert.equal(fallback?.pid, process.pid);
+    assert.equal(fallback?.mode, undefined);
+  } finally {
+    owner.release();
+  }
+  assert.deepEqual(probeConnectionOwner(path), { locked: false });
 });
