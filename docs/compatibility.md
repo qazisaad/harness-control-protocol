@@ -43,6 +43,10 @@ The native Codex/Claude drivers replace the old completion-only CLI paths. Their
 
 ## Runner Compatibility
 
+### 0.11.0
+
+Breaking. Start `instructions` changes from native roles (`{system?, developer?}` or a plain string) to `{text, placement}`, and the capability `instruction_roles` is replaced by `instruction_placements` (`append`, `replace`). `append` adds the text to the harness's native base prompt; `replace` makes it the entire native base/system prompt. Strict 0.10.x parsers reject the new shape and 0.11.0 parsers reject the old one, so `protocol_schema_sha256` changes to `65b30df18ab790b400c91f30943e014b1f9b9d0587ad9ca109cce3b7b8b2b43c` and control planes must move their pin, generated schema and runner install command to 0.11.0 together with their runners. An unadvertised placement fails with `instruction_placement_unsupported`, which replaces `instruction_role_unsupported` and `instructions_unsupported`. Placement is part of the continuation binding, so conversations retained with old-shape instructions must be restarted. The release also adds `host.events.committed` and the `committed_event_cursor` hello capability. See [release-0.11.0.md](releases/release-0.11.0.md).
+
 ### 0.7.1
 
 The new optional `output_schema` request field on `harness.session.start.first_turn` and `harness.turn.send`, along with `execution_capabilities.structured_output`, change the generated message schema, so `protocol_schema_sha256` changes. Control planes that pin the digest must update their pin and runner install command to 0.7.1 together with their runners. See [release-0.7.1.md](releases/release-0.7.1.md).
