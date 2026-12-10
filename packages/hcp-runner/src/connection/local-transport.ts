@@ -12,7 +12,7 @@ import {
 } from "@harness-control/protocol";
 import type { RunnerConfig } from "../config/index.js";
 import { HarnessAdapterError } from "../harnesses/adapters.js";
-import { HarnessSessionError, HarnessSessionManager } from "../harnesses/index.js";
+import { HarnessSessionError, isCommandNotApplied, HarnessSessionManager } from "../harnesses/index.js";
 import { ProviderInstanceRegistry } from "../host/provider-registry.js";
 
 export type LocalHcpTransportOptions = {
@@ -92,11 +92,12 @@ export function createLocalHcpConnection(options: LocalHcpTransportOptions): Loc
     }));
   };
 
-  const nack = (commandId: string, error: HcpError): void => {
+  const nack = (commandId: string, error: HcpError, notApplied = false): void => {
     emit(createHcpEnvelope("hcp.command.nack", {
       command_id: commandId,
       rejected_at: new Date().toISOString(),
       error,
+      ...(notApplied ? {not_applied: true as const} : {}),
     }));
   };
 
@@ -231,7 +232,7 @@ export function createLocalHcpConnection(options: LocalHcpTransportOptions): Loc
             return;
         }
       } catch (error: unknown) {
-        nack(envelope.id, toHcpError(error));
+        nack(envelope.id, toHcpError(error), isCommandNotApplied(error));
       }
     },
 

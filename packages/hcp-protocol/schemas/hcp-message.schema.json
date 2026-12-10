@@ -6924,6 +6924,10 @@
                 "retryable"
               ],
               "additionalProperties": false
+            },
+            "not_applied": {
+              "type": "boolean",
+              "const": true
             }
           },
           "required": [

@@ -1,0 +1,16 @@
+{
+  "id": "message-command-nack-not-applied",
+  "type": "hcp.command.nack",
+  "version": "hcp.v0",
+  "sent_at": "2026-01-01T00:00:01.000Z",
+  "payload": {
+    "command_id": "command-start-1",
+    "rejected_at": "2026-01-01T00:00:01.000Z",
+    "error": {
+      "code": "instruction_role_unsupported",
+      "message": "This adapter cannot deliver the requested 'system' native instruction role.",
+      "retryable": false
+    },
+    "not_applied": true
+  }
+}

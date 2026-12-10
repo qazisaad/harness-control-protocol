@@ -6,7 +6,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 
-import { HarnessSessionError, HarnessSessionManager, type HarnessMcpClient } from "./index.js";
+import { HarnessSessionError, isCommandNotApplied, HarnessSessionManager, type HarnessMcpClient } from "./index.js";
 import type { AuditLogEvent } from "../audit/index.js";
 import type { LocalCapabilityConfig, RunnerConfig } from "../config/index.js";
 import { MCP_REVIEW_META_KEY, type HcpHarnessEventPayload, type HcpSessionStartPayload } from "@harness-control/protocol";
@@ -664,6 +664,50 @@ describe("HarnessSessionManager", () => {
     }
   });
   }
+
+  it("marks a start refused during validation as not applied and reports nothing for the session", async () => {
+    const workspace = await createWorkspace();
+    const calls: string[] = [];
+    const adapter: HarnessAdapter = {
+      driverKind: "mock",
+      async probe() {
+        return {provider_instance_id: "mock-provider", driver_kind: "mock", installed: true, available: true, status: "ready", models: []};
+      },
+      async validateStart(): Promise<void> {
+        calls.push("validate");
+        throw new HarnessAdapterError("instructions_unsupported", "No native instruction role.");
+      },
+      async startSession(): Promise<HarnessAdapterSession> {
+        calls.push("start");
+        throw new Error("unreachable");
+      },
+      async sendTurn(): Promise<HarnessAdapterEvent[]> { return []; },
+      async cancelTurn(): Promise<HarnessAdapterEvent[]> { return []; },
+      async stopSession(): Promise<HarnessAdapterEvent[]> { calls.push("stop"); return []; },
+    };
+    const manager = new HarnessSessionManager(createConfig(workspace.root), {
+      hostId: "host-test",
+      adapterRegistry: new HarnessAdapterRegistry([adapter]),
+      mcpClientFactory() {
+        return {async connect(): Promise<void> { calls.push("connect"); }, async close(): Promise<void> { calls.push("close"); }};
+      },
+    });
+    const start: HcpSessionStartPayload = {
+      session_id: "session-1", workspace_id: "repo", provider_instance_id: "mock-provider", driver_kind: "mock",
+      cwd: workspace.root, sandbox_mode: "workspace_write", approval_policy: "ask", continue_session: false,
+      model_selection: {model: "mock-model"}, mcp_servers: [],
+    };
+    try {
+      await assert.rejects(() => manager.startSession(start),
+        (error: unknown) => error instanceof HarnessAdapterError && error.code === "instructions_unsupported"
+          && isCommandNotApplied(error));
+      assert.deepEqual(calls, ["validate"]);
+      const replay = manager.replayEventsAfter({sessions: [{session_id: "session-1", last_event_sequence: 0}]});
+      assert.deepEqual(replay.events, []);
+    } finally {
+      await workspace.cleanup();
+    }
+  });
 
   for (const failure of ["none", "client", "adapter", "both"] as const) {
   it(`records adapter-start cleanup only when both owners close (failure=${failure})`, async () => {

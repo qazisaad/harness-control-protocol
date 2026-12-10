@@ -256,7 +256,7 @@ Core message families:
 
 - Host lifecycle: `host.hello`, `host.accepted`, `host.rejected`, `host.heartbeat`, `host.capabilities.updated`, `host.replay.unavailable`.
 - Control-plane commands: `harness.session.start`, `harness.session.snapshot.request`, `harness.turn.send`, `harness.turn.cancel`, `harness.session.stop`, `harness.approval.respond`, `harness.input.respond`, `tool_servers.detach`.
-- Command results: `hcp.command.ack`, `hcp.command.nack`.
+- Command results: `hcp.command.ack`, `hcp.command.nack`. A nack with `not_applied: true` means the runner refused the command before it had any effect, so the host has nothing to clean up (for example, a session start refused during validation).
 - Session recovery: `harness.session.snapshot`.
 - Runtime events: `harness.event` with known event types such as `session.started`, `turn.completed`, `mcp_tool.started`, and `local_capability.action.failed`.
 

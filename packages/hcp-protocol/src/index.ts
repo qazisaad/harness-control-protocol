@@ -230,6 +230,8 @@ export type HcpCommandNackPayload = {
   command_id: string;
   rejected_at: string;
   error: HcpError;
+  /** The runner refused the command before it had any effect; nothing needs cleanup. */
+  not_applied?: true;
 };
 
 export type HcpAckPayload = HcpCommandAckPayload;
@@ -1203,6 +1205,8 @@ export const hcpCommandNackPayloadSchema = z
     command_id: nonEmptyStringSchema,
     rejected_at: timestampSchema,
     error: hcpErrorSchema,
+    /** The runner refused the command before it had any effect; nothing needs cleanup. */
+    not_applied: z.literal(true).optional(),
   })
   .strict();
 

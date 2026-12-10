@@ -173,6 +173,21 @@ export type HarnessReplayResult = {
   unavailable: HcpHostReplayUnavailablePayload[];
 };
 
+const notAppliedErrors = new WeakSet<object>();
+
+/**
+ * Tags a refusal raised before the command had any effect, so the connection can tell the host that
+ * nothing needs cleanup. The error keeps its own type and code.
+ */
+function notApplied(error: unknown): unknown {
+  if (typeof error === "object" && error !== null) notAppliedErrors.add(error);
+  return error;
+}
+
+export function isCommandNotApplied(error: unknown): boolean {
+  return typeof error === "object" && error !== null && notAppliedErrors.has(error);
+}
+
 export class HarnessSessionError extends Error {
   constructor(
     readonly code: string,
@@ -182,6 +197,9 @@ export class HarnessSessionError extends Error {
     this.name = "HarnessSessionError";
   }
 }
+
+/** Whether a session start has acquired resources that a failure must release. */
+type StartupProgress = {resourcesAcquired: boolean};
 
 class SessionStartCleanedError extends Error {
   constructor(readonly originalError: unknown, readonly reason: "mcp_start_failed" | "adapter_start_failed") {
@@ -1278,9 +1296,15 @@ export class HarnessSessionManager {
   }
 
   async #startSession(payload: HcpSessionStartPayload): Promise<HcpHarnessEventPayload[]> {
-    const preflight = await this.#workspacePreflight(payload);
+    // Checked first: a duplicate start must not be reported as a refusal that left nothing behind.
     if (this.#sessions.has(payload.session_id) || this.#stateStore.hasSessionEvents(payload.session_id)) {
       throw new HarnessSessionError("session_exists", `Session '${payload.session_id}' already exists.`);
+    }
+    let preflight: WorkspacePreflightCompleted;
+    try {
+      preflight = await this.#workspacePreflight(payload);
+    } catch (error: unknown) {
+      throw notApplied(error);
     }
 
     let worktree: PreparedWorktree | undefined;
@@ -1308,11 +1332,16 @@ export class HarnessSessionManager {
     }
 
     let prepared: {session: HarnessSession; discoveredTools: HarnessMcpToolDiscovery[]; activateEvents: () => HcpHarnessEventPayload[]};
+    const startup: StartupProgress = {resourcesAcquired: false};
     try {
-      prepared = await this.#prepareSession(effectivePayload, worktree);
+      prepared = await this.#prepareSession(effectivePayload, worktree, startup);
     } catch (error: unknown) {
+      let worktreeRemoved = true;
       if (worktree?.created && worktree.cleanup === "delete_on_exit") {
-        await this.#worktrees.removeWorktree(worktree).catch(() => undefined);
+        worktreeRemoved = await this.#worktrees.removeWorktree(worktree).then(() => true, () => false);
+      }
+      if (!startup.resourcesAcquired && worktreeRemoved && !(error instanceof SessionStartCleanedError)) {
+        throw notApplied(error);
       }
       if (error instanceof SessionStartCleanedError) {
         this.#event(payload.session_id, undefined, "session.exited", {
@@ -1401,7 +1430,7 @@ export class HarnessSessionManager {
     return events;
   }
 
-  async #prepareSession(payload: HcpSessionStartPayload, worktree?: PreparedWorktree): Promise<{session: HarnessSession; discoveredTools: HarnessMcpToolDiscovery[]; activateEvents: () => HcpHarnessEventPayload[]}> {
+  async #prepareSession(payload: HcpSessionStartPayload, worktree?: PreparedWorktree, startup?: StartupProgress): Promise<{session: HarnessSession; discoveredTools: HarnessMcpToolDiscovery[]; activateEvents: () => HcpHarnessEventPayload[]}> {
     if (payload.conversation_transition && (!payload.continue_session || !payload.continuation_group_key || payload.first_turn))
       throw new HarnessAdapterError("native_configuration_transition_invalid", "A transition requires explicit continuation without a model turn.");
     const provider: ProviderInstanceConfig = this.#requireProvider(payload.provider_instance_id, payload.driver_kind);
@@ -1485,6 +1514,8 @@ export class HarnessSessionManager {
     await adapter.validateStart({ payload, provider });
     if (payload.continuation_group_key && [...this.#sessions.values()].some(session => session.startPayload.continuation_group_key === payload.continuation_group_key))
       throw new HarnessAdapterError("native_conversation_busy", "This native conversation already has an active session.");
+    // Everything above only validates; from here on a failure has session resources to release.
+    if (startup) startup.resourcesAcquired = true;
     const mcpAttachments: HarnessMcpAttachmentResult = await this.#attachMcpServers(payload, provider);
     const adapterStartPayload: HcpSessionStartPayload = payload;
     const eventProviderHash = nativeProviderHash(provider);

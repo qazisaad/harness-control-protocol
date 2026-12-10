@@ -33,7 +33,7 @@ import WebSocket from "ws";
 
 import type { RunnerConfig } from "../config/index.js";
 import { HarnessAdapterError } from "../harnesses/adapters.js";
-import { HarnessSessionError, HarnessSessionManager, type HarnessReplayResult } from "../harnesses/index.js";
+import { HarnessSessionError, isCommandNotApplied, HarnessSessionManager, type HarnessReplayResult } from "../harnesses/index.js";
 import { ProviderInstanceRegistry } from "../host/provider-registry.js";
 import { MachineHealthReporter, MachineHealthSampler } from "../host/machine-health.js";
 import { withWorkspaceGit } from "../workspaces/git.js";
@@ -589,7 +589,9 @@ export class RunnerConnection {
         this.#sendEventIfConnected(event);
       }
     } catch (error: unknown) {
-      const nackPayload: HcpNackPayload = createNackPayload(commandId, toHcpError(error));
+      const nackPayload: HcpNackPayload = isCommandNotApplied(error)
+        ? {...createNackPayload(commandId, toHcpError(error)), not_applied: true}
+        : createNackPayload(commandId, toHcpError(error));
       const record: SettledCommandRecord = {
         payloadHash: commandHash,
         outcome: "nack",
