@@ -16,7 +16,15 @@ export function confirmsClaudePluginInventory(plugins: unknown[], sessionSkillsD
   return skills === (sessionSkillsDirectory ? 1 : 0);
 }
 
-/** The local plugin option that installs a session's skills, when it has any. */
-export function claudeSessionSkillsOptions(sessionSkillsDirectory: string | undefined) {
-  return sessionSkillsDirectory ? {plugins: [{type: "local" as const, path: sessionSkillsDirectory}]} : {};
+/** Claude reads installed skills only through this builtin; an allowlist without it hides them. */
+export const CLAUDE_SKILL_TOOL = "Skill";
+
+/**
+ * The local plugin option that installs a session's skills, when it has any. When the launch
+ * restricts builtins (`tools`), the skill loader joins that allowlist: it only reads the
+ * session's own skill files, so it adds no filesystem or execution authority.
+ */
+export function claudeSessionSkillsOptions(sessionSkillsDirectory: string | undefined, tools: string[] | undefined) {
+  if (!sessionSkillsDirectory) return {};
+  return {plugins: [{type: "local" as const, path: sessionSkillsDirectory}], ...(tools ? {tools: [...tools, CLAUDE_SKILL_TOOL]} : {})};
 }

@@ -437,6 +437,8 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
     this.#mcpConfigurations = mcpServers;
     this.#mcpReady = Object.keys(mcpServers).length === 0;
     const effort = selectedEffort(this.#selection!, "claude") as Options["effort"];
+    // The tool selection narrows the sandbox's contained builtins; session skills extend the result.
+    const launchTools = {...claudeSandboxOptions(this.start.payload), ...claudeToolSelectionOptions(this.start.payload.tool_selection)};
     this.#stream = this.factory({prompt: this.#channel, options: {
       pathToClaudeCodeExecutable: this.start.provider.executable_path ?? "claude", cwd: this.start.payload.cwd,
       model: claudeNativeModel(this.#selection!), ...(effort ? {effort} : {}),
@@ -451,9 +453,8 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
       perTaskStopAffordance: true,
       // CLI-flag MCP servers are not removed by setMcpServers. Register selected
       // servers through the dynamic control, with readback, before offering input.
-      ...claudeSandboxOptions(this.start.payload),
-      ...claudeToolSelectionOptions(this.start.payload.tool_selection),
-      ...claudeSessionSkillsOptions(this.start.sessionSkillsDirectory),
+      ...launchTools,
+      ...claudeSessionSkillsOptions(this.start.sessionSkillsDirectory, launchTools.tools),
       includePartialMessages: true, thinking: CLAUDE_THINKING_OPTIONS, strictMcpConfig: true, mcpServers: {}, permissionMode: this.#permissionMode(this.#mode!),
       allowDangerouslySkipPermissions: this.#allowsBypass,
       onElicitation: claudeElicitation(() => {
@@ -526,7 +527,7 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
       const expected = (this.#mcpReady ? Object.keys(this.#mcpConfigurations) : []).sort();
       if (await realpath(init.cwd) !== await realpath(this.start.payload.cwd) || init.permissionMode !== this.#permissionMode(this.#mode!)) throw error("policy_mismatch", "Claude did not confirm the requested workspace and permissions.");
       if (!confirmsClaudePluginInventory(init.plugins, this.start.sessionSkillsDirectory) || init.mcp_servers.some(server => server.status !== "connected") || JSON.stringify(init.mcp_servers.map(server => server.name).sort()) !== JSON.stringify(expected)) throw error("mcp_scope_mismatch", "Claude did not confirm the exact native MCP and plugin inventory.");
-      const toolSelection = confirmClaudeToolSelection(this.start.payload.tool_selection, message);
+      const toolSelection = confirmClaudeToolSelection(this.start.payload.tool_selection, message, this.start.sessionSkillsDirectory !== undefined);
       if (toolSelection) {
         if (!this.#active) throw error("native_tool_selection_unconfirmed", "Native builtin readback requires its admitted root owner.");
         this.#active.emit({event_type: "settings.tools.effective", turn_id: this.#active.input.payload.turn_id,
