@@ -11,6 +11,15 @@ const stateSchema = z.object({ generation: z.number().finite().nonnegative(), pe
 
 const INITIAL_RECONNECT_MS = 1_000;
 const MAX_RECONNECT_MS = 30_000;
+/**
+ * The demand socket carries no traffic while the runner sleeps, so a NAT or VPN can drop
+ * it without either end seeing a close: the relay keeps "delivering" wakes that never
+ * arrive and the runner sleeps forever. A protocol ping on this interval keeps the path
+ * open, and a ping still unanswered at the next tick ends the socket so it reconnects.
+ * Hibernating edge relays answer protocol pings in the runtime, without waking the relay.
+ */
+export const DEMAND_KEEPALIVE_MS = 30_000;
+export type DemandSourceOptions = { keepaliveMs?: number };
 
 /**
  * Generic push-based WebSocket demand source (zero polling, zero app-specific SDKs).
@@ -18,7 +27,9 @@ const MAX_RECONNECT_MS = 30_000;
  * (never the raw secret, never in query parameters) so a hibernating edge wake relay
  * can push `{ generation, pending }` frames with zero idle database reads.
  */
-export function websocketRunnerDemandSource(url: string, credential: RunnerCredential): RunnerDemandSource {
+export function websocketRunnerDemandSource(url: string, credential: RunnerCredential,
+  options: DemandSourceOptions = {}): RunnerDemandSource {
+  const keepaliveMs = options.keepaliveMs ?? DEMAND_KEEPALIVE_MS;
   const credentialHash = createHash("sha256").update(credential.credential_secret).digest("hex");
   return {
     subscribe(update, unavailable) {
@@ -26,6 +37,11 @@ export function websocketRunnerDemandSource(url: string, credential: RunnerCrede
       let socket: WebSocket | undefined;
       let reconnectTimer: NodeJS.Timeout | undefined;
       let backoffMs = INITIAL_RECONNECT_MS;
+      let keepaliveTimer: NodeJS.Timeout | undefined;
+      const stopKeepalive = () => {
+        if (keepaliveTimer) clearInterval(keepaliveTimer);
+        keepaliveTimer = undefined;
+      };
 
       const scheduleReconnect = () => {
         if (stopped || reconnectTimer) return;
@@ -52,6 +68,16 @@ export function websocketRunnerDemandSource(url: string, credential: RunnerCrede
         ws.on("open", () => {
           if (stopped || socket !== ws) return;
           backoffMs = INITIAL_RECONNECT_MS;
+          let awaitingPong = false;
+          stopKeepalive();
+          keepaliveTimer = setInterval(() => {
+            if (socket !== ws) return;
+            // terminate() emits close, which reports unavailable and reconnects.
+            if (awaitingPong) return ws.terminate();
+            awaitingPong = true;
+            ws.ping();
+          }, keepaliveMs);
+          ws.on("pong", () => { awaitingPong = false; });
         });
 
         ws.on("message", (data: WebSocket.RawData) => {
@@ -71,7 +97,10 @@ export function websocketRunnerDemandSource(url: string, credential: RunnerCrede
         });
 
         ws.on("close", () => {
-          if (socket === ws) socket = undefined;
+          if (socket === ws) {
+            socket = undefined;
+            stopKeepalive();
+          }
           if (stopped) return;
           unavailable();
           scheduleReconnect();
@@ -81,6 +110,7 @@ export function websocketRunnerDemandSource(url: string, credential: RunnerCrede
       connect();
       return () => {
         stopped = true;
+        stopKeepalive();
         if (reconnectTimer) {
           clearTimeout(reconnectTimer);
           reconnectTimer = undefined;
