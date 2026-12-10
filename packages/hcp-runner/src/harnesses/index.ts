@@ -284,6 +284,8 @@ export class HarnessSessionManager {
   readonly #mcpDispatch = new Map<string, HarnessMcpDispatchQueue>();
   readonly #mcpResumes = new Set<string>();
   #restoredMcpReviews = false;
+  // Sessions an earlier runner process left open. Their agents ended with that process.
+  readonly #inheritedOpenSessions: Set<string>;
   readonly #turnIdsBySession = new Map<string, Set<string>>();
   readonly #startingSessions = new Map<string, { cancelled: boolean; firstTurnId?: string }>();
   readonly #worktrees: WorktreeManager;
@@ -304,6 +306,7 @@ export class HarnessSessionManager {
           ? {}
           : { eventRetentionPerSession: resolvedOptions.replayRetentionEventsPerSession },
       );
+    this.#inheritedOpenSessions = new Set(this.#stateStore.openSessionIds());
     this.#adapterRegistry = resolvedOptions.adapterRegistry ?? createDefaultHarnessAdapterRegistry();
     this.#contentStore = resolvedOptions.contentStore ?? new BoundedHarnessContentStore(this.#stateStore.contentDirectory);
     this.#inputFiles = resolvedOptions.inputFileStore;
@@ -1016,6 +1019,7 @@ export class HarnessSessionManager {
   }
 
   sessionSnapshot(commandId: string, sessionId: string): HcpSessionSnapshotPayload {
+    this.#retireInheritedSession(sessionId);
     const snapshot: HcpSessionSnapshotPayload | undefined = this.#stateStore.sessionSnapshot(commandId, sessionId);
     if (!snapshot) {
       throw new HarnessSessionError(
@@ -2020,6 +2024,33 @@ export class HarnessSessionManager {
     }
   }
 
+  /**
+   * Records the end an earlier runner process never recorded for a session it left open: its
+   * agent stopped with that process, so an unfinished turn fails and the session exits. Runs only
+   * when the control plane asks about the session (snapshot, stop or cancel), so it reports only
+   * sessions that control plane still owns. A session kept for a saved MCP review stays with that
+   * review's recovery.
+   */
+  #retireInheritedSession(sessionId: string): HcpHarnessEventPayload[] | undefined {
+    if (!this.#inheritedOpenSessions.delete(sessionId) || this.#sessions.has(sessionId)
+      || this.#stateStore.hasSessionExit(sessionId) || this.#stateStore.getMcpReview(sessionId)) return undefined;
+    let openTurnId: string | undefined;
+    for (const event of this.#stateStore.retainedEvents(sessionId)) {
+      if (!event.turn_id) continue;
+      openTurnId = terminalTurnEvents.has(event.event_type) ? undefined : event.turn_id;
+    }
+    const sequence = this.#stateStore.nextEventSequence(sessionId);
+    const createdAt = new Date().toISOString();
+    const events: HcpHarnessEventPayload[] = [];
+    if (openTurnId) events.push({session_id: sessionId, turn_id: openTurnId, sequence, created_at: createdAt, event_type: "turn.failed",
+      data: {status: "failed", final_output: {exit_reason: "runner_restarted"},
+        error: {code: "runner_restarted", message: "The runner stopped before this turn finished, and the coding agent stopped with it.", retryable: false}}});
+    events.push({session_id: sessionId, sequence: sequence + events.length, created_at: createdAt, event_type: "session.exited",
+      data: {reason: "runner_restarted"}});
+    for (const event of events) this.#stateStore.appendEvent(event);
+    return events;
+  }
+
   #lastSavedEvent(sessionId: string): HcpHarnessEventPayload | undefined {
     const lastSequence = this.#stateStore.nextEventSequence(sessionId) - 1;
     return this.#stateStore.replayEventsAfter(sessionId, lastSequence - 1)?.[0];
@@ -2400,6 +2431,8 @@ export class HarnessSessionManager {
       const review = this.#stateStore.getMcpReview(sessionId);
       if (review?.turn.turn_id === turnId) return this.#retireSavedReview(review, {kind: "cancelled"});
       if (this.#stateStore.hasSessionExit(sessionId)) return [];
+      const retired = this.#retireInheritedSession(sessionId);
+      if (retired) return retired;
       throw new HarnessSessionError("session_not_found", `Session '${sessionId}' is not active.`);
     }
 
@@ -2443,6 +2476,8 @@ export class HarnessSessionManager {
       const review = this.#stateStore.getMcpReview(sessionId);
       if (review) return this.#retireSavedReview(review, {kind: "cancelled"});
       if (this.#stateStore.hasSessionExit(sessionId)) return [];
+      const retired = this.#retireInheritedSession(sessionId);
+      if (retired) return retired;
       throw new HarnessSessionError("session_not_found", `Session '${sessionId}' is not active.`);
     }
 
