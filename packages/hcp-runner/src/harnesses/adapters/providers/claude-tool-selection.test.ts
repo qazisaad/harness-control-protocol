@@ -28,3 +28,10 @@ test("explicit native checklist availability neither admits execution tools nor 
   assert.throws(() => confirmClaudeToolSelection(selected, {tools: ["TodoWrite", "Bash"]}), /exact selected/);
   assert.throws(() => confirmClaudeToolSelection(selected, {tools: []}), /exact selected/);
 });
+
+test("the runner's skill loader is expected beside the selection and kept out of the reported selection", () => {
+  const selected = {native_builtin_tools: ["Read"]};
+  assert.deepEqual(confirmClaudeToolSelection(selected, {tools: ["Read", "Skill"]}, true), selected);
+  assert.throws(() => confirmClaudeToolSelection(selected, {tools: ["Read"]}, true), /exact selected/);
+  assert.throws(() => confirmClaudeToolSelection(selected, {tools: ["Read", "Skill"]}), /exact selected/);
+});

@@ -29,7 +29,7 @@ export function claudeSandboxSettings(payload: Payload): SandboxSettings {
   };
 }
 
-export function claudeSandboxOptions(payload: Payload): Pick<Options, "sandbox" | "tools"> {
+export function claudeSandboxOptions(payload: Payload): Pick<Options, "sandbox"> & {tools?: string[]} {
   return {sandbox: claudeSandboxSettings(payload),
     ...(payload.sandbox_mode !== "danger_full_access" ? {tools: [...containedTools]} : {})};
 }

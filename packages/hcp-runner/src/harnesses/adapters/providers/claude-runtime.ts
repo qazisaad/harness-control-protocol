@@ -141,7 +141,7 @@ export function createClaudeTurn(
           thinking: CLAUDE_THINKING_OPTIONS,
           strictMcpConfig: true,
           mcpServers,
-          ...claudeSessionSkillsOptions(input.sessionSkillsDirectory),
+          ...claudeSessionSkillsOptions(input.sessionSkillsDirectory, claudeSandboxOptions(input.startPayload).tools),
           permissionMode,
           allowDangerouslySkipPermissions: input.startPayload.approval_policy === "full_access",
           canUseTool: claudePermissions(() => initialized ? {threadId: nativeId, turnId: input.payload.turn_id, interactions, signal} : undefined),
