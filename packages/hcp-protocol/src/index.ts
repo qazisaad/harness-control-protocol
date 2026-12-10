@@ -1,3 +1,4 @@
+import { harnessSessionSkillsSchema } from "./session-skills.js";
 import {harnessImageFilesSchema, harnessOwnedImageInputsSchema, HARNESS_OWNED_IMAGE_MIME_TYPES, HARNESS_OWNED_IMAGE_MAX_COUNT, HARNESS_OWNED_IMAGE_MAX_TOTAL_BYTES, type HarnessImageFileReference, type HarnessOwnedImageInputs} from "./image-files.js";
 export * from "./image-files.js";
 import { hcpAccountsReadPayloadSchema, hcpAccountsSnapshotPayloadSchema, type HcpAccountsReadPayload, type HcpAccountsSnapshotPayload } from "./accounts.js";
@@ -28,6 +29,7 @@ export * from "./portable-history.js";
 import {harnessPortableItemObservationSchema} from "./portable-history.js";
 import {harnessTurnFilesSchema, harnessFileInputCapabilitiesSchema, type HarnessTurnFile} from "./input-file.js";
 export * from "./input-file.js";
+export * from "./session-skills.js";
 import {harnessPromptContextSchema, harnessPromptContextPreparedSchema, type HarnessPromptContext} from "./prompt-context.js";
 export * from "./prompt-context.js";
 import {harnessOutputSchemaSchema, type HarnessOutputSchema} from "./output-schema.js";
@@ -359,6 +361,8 @@ export type HarnessModel = {
 export type HarnessExecutionCapabilities = {
   file_inputs?: z.infer<typeof harnessFileInputCapabilitiesSchema>;
   owned_image_inputs?: HarnessOwnedImageInputs;
+  /** The adapter installs `harness.session.start.skills` natively for that session only; omission means it refuses them. */
+  session_skills?: boolean;
   prompt_context?: boolean;
   structured_output?: boolean;
   execution_profiles?: HarnessExecutionProfileCapabilities[];
@@ -673,6 +677,8 @@ export type HcpSessionStartPayload = {
   workspace_isolation?: HarnessWorkspaceIsolation;
   local_capability_lease?: LocalCapabilityLease;
   mcp_servers: McpServerAttachment[];
+  /** Installed for this session only; not part of the native continuation binding. */
+  skills?: import("./session-skills.js").HarnessSessionSkills;
   first_turn?: { turn_id: string; input: string; not_after: string; mode?: "execute" | "plan"; images?: HcpImageInput[]; image_files?: HarnessImageFileReference[]; files?: HarnessTurnFile[]; context?: HarnessPromptContext; output_schema?: HarnessOutputSchema };
 };
 
@@ -1387,6 +1393,7 @@ export const harnessProviderSnapshotSchema = z
       empty_conversation: z.boolean().optional(),
       file_inputs: harnessFileInputCapabilitiesSchema.optional(),
       owned_image_inputs: harnessOwnedImageInputsSchema.optional(),
+      session_skills: z.boolean().optional(),
       prompt_context: z.boolean().optional(),
       structured_output: z.boolean().optional(),
       live_history_read: z.boolean().optional(),
@@ -1746,6 +1753,8 @@ export const hcpSessionStartPayloadSchema = z
     workspace_isolation: harnessWorkspaceIsolationSchema.optional(),
     local_capability_lease: localCapabilityLeaseSchema.optional(),
     mcp_servers: z.array(mcpServerAttachmentSchema),
+    /** Installed for this session only; not part of the native continuation binding. */
+    skills: harnessSessionSkillsSchema.optional(),
     first_turn: z.object({
       turn_id: nonEmptyStringSchema,
       input: z.string(),

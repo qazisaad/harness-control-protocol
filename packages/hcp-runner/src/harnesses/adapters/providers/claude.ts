@@ -64,6 +64,7 @@ export class ClaudeHarnessAdapter implements HarnessAdapter {
   readonly executionProfiles = nativeExecutionCapabilities("claude").execution_profiles!;
   readonly sessionEvents = true;
   readonly nativeWork = true;
+  readonly sessionSkills = true;
   readonly #persistent = new Map<string, PersistentClaudeSession>();
   readonly #queryFactory: ClaudeQueryFactory | undefined;
   readonly portableHistory = true;

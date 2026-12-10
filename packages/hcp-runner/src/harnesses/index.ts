@@ -29,6 +29,7 @@ import { HarnessMcpReview } from "./mcp-review.js";
 import {HarnessMcpDispatchQueue} from "./mcp-dispatch.js";
 import {BoundedHarnessContentStore, type HarnessContentStore, type HarnessContentScope} from "./content-store.js";
 import {OwnedHarnessInputFileStore, type HarnessInputFileScope} from "./input-files.js";
+import {SessionSkillsStore, defaultSessionSkillsRoot} from "./session-skills.js";
 export {OwnedHarnessInputFileStore, type HarnessInputFileScope} from "./input-files.js";
 export {BoundedHarnessContentStore, type HarnessContentStore, type HarnessContentScope} from "./content-store.js";
 import type { PersistedMcpReview } from "../state/mcp-review.js";
@@ -97,6 +98,8 @@ export type HarnessDriver = {
 
 export type HarnessSession = {
   inputFileScope: HarnessInputFileScope;
+  /** Runner-owned directory holding this session's installed skills, removed when the session stops. */
+  sessionSkillsDirectory?: string;
   sessionId: string;
   cancelRequested: boolean;
   nativeWorkOwnerAvailable?: boolean;
@@ -165,6 +168,8 @@ export type HarnessSessionManagerOptions = {
   adapterRegistry?: HarnessAdapterRegistry;
   contentStore?: HarnessContentStore;
   inputFileStore?: OwnedHarnessInputFileStore;
+  /** Exclusive directory for session-only skill installs; cleared when the runner starts. */
+  sessionSkillsRoot?: string;
   worktreeRoot?: string;
 };
 
@@ -266,6 +271,7 @@ export class HarnessSessionManager {
   readonly #stateStore: RunnerStateStore;
   readonly #contentStore: HarnessContentStore;
   #inputFiles: OwnedHarnessInputFileStore | undefined;
+  readonly #sessionSkills: SessionSkillsStore;
   readonly #adapterRegistry: HarnessAdapterRegistry;
   readonly #sessions = new Map<string, HarnessSession>();
   readonly #eventListeners = new Map<(event: HcpHarnessEventPayload) => void, ((error: unknown) => void) | undefined>();
@@ -304,6 +310,8 @@ export class HarnessSessionManager {
     this.#worktrees = new WorktreeManager(
       resolvedOptions.worktreeRoot ?? defaultWorktreeRoot(config.state_path ?? defaultRunnerStatePath(config.runner_id)),
     );
+    this.#sessionSkills = new SessionSkillsStore(resolvedOptions.sessionSkillsRoot
+      ?? defaultSessionSkillsRoot(config.state_path ?? defaultRunnerStatePath(config.runner_id)));
   }
 
   #inputFileStore(): OwnedHarnessInputFileStore {
@@ -1514,6 +1522,8 @@ export class HarnessSessionManager {
     await adapter.validateStart({ payload, provider });
     if (payload.continuation_group_key && [...this.#sessions.values()].some(session => session.startPayload.continuation_group_key === payload.continuation_group_key))
       throw new HarnessAdapterError("native_conversation_busy", "This native conversation already has an active session.");
+    if (payload.skills && !adapter.sessionSkills)
+      throw new HarnessAdapterError("session_skills_unsupported", "This harness cannot install session skills.");
     // Everything above only validates; from here on a failure has session resources to release.
     if (startup) startup.resourcesAcquired = true;
     const mcpAttachments: HarnessMcpAttachmentResult = await this.#attachMcpServers(payload, provider);
@@ -1593,7 +1603,9 @@ export class HarnessSessionManager {
 
     let adapterSession: HarnessAdapterSession;
     let createdWorkState = false;
+    let sessionSkillsDirectory: string | undefined;
     try {
+      if (payload.skills) sessionSkillsDirectory = await this.#sessionSkills.materialize(payload.session_id, payload.skills);
       if (!adapter.durableMcpContinuation && mcpAttachments.toolsets.some(set => set.tools.some(tool => tool.review_policy))) {
         throw new HarnessAdapterError("mcp_review_unavailable", "This adapter does not support durable MCP review.");
       }
@@ -1670,6 +1682,7 @@ export class HarnessSessionManager {
       adapterSession = await adapter.startSession({
         payload: adapterStartPayload,
         provider,
+        ...(sessionSkillsDirectory ? {sessionSkillsDirectory} : {}),
         mcpServers: mcpAttachments.adapterAttachments,
         mcpToolsets: mcpAttachments.toolsets,
         ...(adapter.sessionEvents ? {emitSessionEvent} : {}),
@@ -1755,6 +1768,7 @@ export class HarnessSessionManager {
       this.#sessionInteractions.delete(payload.session_id);
       await cleanupAdapterSessionStartFailure(adapter, payload.session_id, mcpAttachments.clients, "adapter_start_failed", error);
       if (createdWorkState) this.#stateStore.removeEmptyNativeWorkState(payload.session_id);
+      if (sessionSkillsDirectory) await this.#sessionSkills.remove(sessionSkillsDirectory);
       throw new SessionStartCleanedError(error, "adapter_start_failed");
     }
 
@@ -1776,6 +1790,7 @@ export class HarnessSessionManager {
       mcpClients: mcpAttachments.clients,
       mcpServers: mcpAttachments.adapterAttachments,
       mcpToolsets: mcpAttachments.toolsets,
+      ...(sessionSkillsDirectory ? {sessionSkillsDirectory} : {}),
       ...(payload.continuation_group_key ? {nativeBindingHash: nativeBindingHash(payload, provider, mcpAttachments.toolsets)} : {}),
     };
     if (adapter.nativeWork) this.#liveNativeWork.set(payload.session_id, new Set());
@@ -2276,6 +2291,7 @@ export class HarnessSessionManager {
       ...(inputFileImages ? {inputFileImages} : {}),
       session: session.adapterSession,
       startPayload: session.startPayload,
+      ...(session.sessionSkillsDirectory ? {sessionSkillsDirectory: session.sessionSkillsDirectory} : {}),
       provider: this.#requireProvider(session.providerInstanceId, session.driverKind),
       mcpServers: session.mcpServers,
       mcpToolsets: session.mcpToolsets,
@@ -2462,6 +2478,8 @@ export class HarnessSessionManager {
       throw new HarnessAdapterError("native_work_shutdown_unknown", "Native work closure is unconfirmed; the execution lease remains retained.");
     if (!session.startPayload.continuation_group_key) this.#inputFiles?.retire(session.inputFileScope);
     await this.#closeMcpClients(session);
+    // The native process has stopped, so its session-only skills can go.
+    if (session.sessionSkillsDirectory) await this.#sessionSkills.remove(session.sessionSkillsDirectory);
     if (session.localCapabilityLease) {
       this.#localCapabilities.revokeLease(session.localCapabilityLease.lease_id);
       events.push(

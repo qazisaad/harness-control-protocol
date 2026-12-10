@@ -21,7 +21,7 @@ import { NativeInteractions } from "../../native-interactions.js";
 import {CLAUDE_THINKING_OPTIONS} from "./claude-effort.js";
 import {claudePermissions} from "./claude-permissions.js";
 import {claudeElicitation} from "./claude-elicitation.js";
-import {hasInheritedClaudePlugins} from "./claude-inventory.js";
+import {claudeSessionSkillsOptions, confirmsClaudePluginInventory} from "./claude-inventory.js";
 import {claudeContextCapacity} from "./claude-context.js";
 import { ClaudeInput } from "./claude-input.js";
 import {retainedContent, retainedFinalText, textChunks} from "./content-projection.js";
@@ -141,6 +141,7 @@ export function createClaudeTurn(
           thinking: CLAUDE_THINKING_OPTIONS,
           strictMcpConfig: true,
           mcpServers,
+          ...claudeSessionSkillsOptions(input.sessionSkillsDirectory),
           permissionMode,
           allowDangerouslySkipPermissions: input.startPayload.approval_policy === "full_access",
           canUseTool: claudePermissions(() => initialized ? {threadId: nativeId, turnId: input.payload.turn_id, interactions, signal} : undefined),
@@ -199,7 +200,7 @@ export function createClaudeTurn(
           if (await realpath(confirmed.cwd) !== await realpath(input.startPayload.cwd) || confirmed.permissionMode !== permissionMode)
             throw new HarnessAdapterError("policy_mismatch", "Claude did not confirm the requested workspace and permission mode.");
           const expectedServers = Object.keys(mcpServers);
-          if (hasInheritedClaudePlugins(confirmed.plugins) || confirmed.mcp_servers.length !== expectedServers.length ||
+          if (!confirmsClaudePluginInventory(confirmed.plugins, input.sessionSkillsDirectory) || confirmed.mcp_servers.length !== expectedServers.length ||
               new Set(confirmed.mcp_servers.map(server => server.name)).size !== expectedServers.length ||
               confirmed.mcp_servers.some(server => !expectedServers.includes(server.name) || server.status !== "connected"))
             throw new HarnessAdapterError("mcp_scope_mismatch", "Claude exposed an unexpected plugin or did not confirm the selected MCP inventory.");

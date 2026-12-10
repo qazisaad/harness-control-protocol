@@ -17,7 +17,7 @@ import {ClaudeInput} from "./claude-input.js";
 import {claudePermissions} from "./claude-permissions.js";
 import {claudePermissionMode, claudeRejectsUnapprovedPermissions} from "./claude-permission-prompting.js";
 import {claudeElicitation} from "./claude-elicitation.js";
-import {hasInheritedClaudePlugins} from "./claude-inventory.js";
+import {claudeSessionSkillsOptions, confirmsClaudePluginInventory} from "./claude-inventory.js";
 import {claudeContextCapacity} from "./claude-context.js";
 import {CLAUDE_THINKING_OPTIONS, claudeEffortControl, claudeBooleanOptions, confirmClaudeDirectories, confirmClaudeModel} from "./claude-effort.js";
 import {claudeResultSchema, claudeSystemPrompt, type ClaudeQueryFactory} from "./claude-runtime.js";
@@ -453,6 +453,7 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
       // servers through the dynamic control, with readback, before offering input.
       ...claudeSandboxOptions(this.start.payload),
       ...claudeToolSelectionOptions(this.start.payload.tool_selection),
+      ...claudeSessionSkillsOptions(this.start.sessionSkillsDirectory),
       includePartialMessages: true, thinking: CLAUDE_THINKING_OPTIONS, strictMcpConfig: true, mcpServers: {}, permissionMode: this.#permissionMode(this.#mode!),
       allowDangerouslySkipPermissions: this.#allowsBypass,
       onElicitation: claudeElicitation(() => {
@@ -524,7 +525,7 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
       const init = z.object({cwd: z.string(), permissionMode: z.string(), mcp_servers: z.array(z.object({name: z.string(), status: z.string()})), plugins: z.array(z.unknown())}).parse(message);
       const expected = (this.#mcpReady ? Object.keys(this.#mcpConfigurations) : []).sort();
       if (await realpath(init.cwd) !== await realpath(this.start.payload.cwd) || init.permissionMode !== this.#permissionMode(this.#mode!)) throw error("policy_mismatch", "Claude did not confirm the requested workspace and permissions.");
-      if (hasInheritedClaudePlugins(init.plugins) || init.mcp_servers.some(server => server.status !== "connected") || JSON.stringify(init.mcp_servers.map(server => server.name).sort()) !== JSON.stringify(expected)) throw error("mcp_scope_mismatch", "Claude did not confirm the exact native MCP and plugin inventory.");
+      if (!confirmsClaudePluginInventory(init.plugins, this.start.sessionSkillsDirectory) || init.mcp_servers.some(server => server.status !== "connected") || JSON.stringify(init.mcp_servers.map(server => server.name).sort()) !== JSON.stringify(expected)) throw error("mcp_scope_mismatch", "Claude did not confirm the exact native MCP and plugin inventory.");
       const toolSelection = confirmClaudeToolSelection(this.start.payload.tool_selection, message);
       if (toolSelection) {
         if (!this.#active) throw error("native_tool_selection_unconfirmed", "Native builtin readback requires its admitted root owner.");
