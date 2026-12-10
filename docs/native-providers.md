@@ -34,6 +34,7 @@ For adopters choosing a provider and execution profile: what each built-in runne
 | `empty_conversation` | — | — | yes | yes | yes |
 | `file_inputs` | delivery: `file_context`; max_bytes: 50 MiB; max_files: 100 | delivery: `file_context`; max_bytes: 50 MiB; max_files: 100 | delivery: `file_context`; max_bytes: 50 MiB; max_files: 100 | delivery: `file_context`; max_bytes: 50 MiB; max_files: 100 | delivery: `file_context`; max_bytes: 50 MiB; max_files: 100 |
 | `owned_image_inputs` | max_bytes: 10 MiB; max_images: 100; max_total_bytes: 80 MiB; mime_types: `image/gif`, `image/jpeg`, `image/png`, `image/webp` | max_bytes: 10 MiB; max_images: 100; max_total_bytes: 80 MiB; mime_types: `image/gif`, `image/jpeg`, `image/png`, `image/webp` | max_bytes: 10 MiB; max_images: 100; max_total_bytes: 80 MiB; mime_types: `image/gif`, `image/jpeg`, `image/png`, `image/webp` | — | — |
+| `session_skills` | — | yes | — | — | — |
 | `prompt_context` | yes | yes | yes | yes | yes |
 | `structured_output` | yes | yes | no | no | no |
 | `live_history_read` | yes | yes | yes | no | no |
@@ -249,6 +250,8 @@ Codex uses runner-authorized dynamic tools for the selected MCP attachments. Nat
 
 Claude uses `strictMcpConfig: true` and `settingSources: []`. User/project/local settings, hooks and settings-dependent customizations are not loaded. The isolated profile disables child-agent tools. The explicit interactive profile enables native agents with confirmed task ownership and verifies the exact MCP inventory and absence of inherited external plugins before execution. Question/plan tools are enabled for `ask`/`auto_edits` and disabled for the existing isolated `full_access` automation profile. Codex apps and inherited plugins/MCP remain disabled. Native multi-agent tools are enabled only for the verified interactive profile.
 
+Session skills (`skills` on the start payload, advertised by `session_skills`) install only for that session. The runner writes them as one local plugin, `hcp-session-skills`, in a fresh directory under `session-skills/<state file name>` beside its state file. That root belongs to the one process holding the state file. Claude loads it with the SDK `plugins` option, and the model sees each skill as `hcp-session-skills:<name>`. Initialization must report exactly that plugin at that path, plus bundled builtins; anything else fails closed. The directory is removed when the session stops or its start fails, and the root is cleared when the runner starts. Adapters without the capability refuse skills before acquiring session resources. Codex and OpenCode do not advertise it.
+
 Claude receives runner-loopback MCP proxies; Codex uses the runner tool bridge. Platform proof credentials stay in the runner. `CODEX_HOME` and `CLAUDE_CONFIG_DIR` retain provider-instance authentication scope; a connection token is not provider authentication.
 
 ## Lifecycle and validation
@@ -427,6 +430,10 @@ Codex 0.160.0 passed `scripts/check-codex-approval-options-live.mjs` through the
 Claude Code 2.1.289 / Agent SDK 0.3.267 passed `scripts/check-claude-native-tool-selection-live.mjs` through the public runner/WebSocket/SDK (16 local-command checks). The native `/goal` read command reported exactly `Read`/`Glob`/`Grep` or an empty builtin inventory, with the admitted root identity and native command terminal proof. Changed selections refused continuation; same-selection resume/read and unload passed. `Bash` is outside the current declared selection and refused before native launch. No model context or native goal job was fabricated.
 
 The builtin selector uses the SDK's availability option, independently from native preapproval and selected MCP authority. Actual availability readback is emitted on the owned root's initialization, not copied into startup settings from the request. This is local metadata acceptance without model authentication. Authenticated selected-tool execution and unavailable-tool denial remain separate unverified checks; no OS read-only sandbox is claimed.
+
+### Claude session skills: installed macOS checkpoint
+
+Agent SDK 0.3.267 with the runner's `SessionSkillsStore` and `claudeSessionSkillsOptions`: initialization reported `{name: "hcp-session-skills", path: <owned directory>, source: "hcp-session-skills@inline"}` beside the bundled builtins, `confirmsClaudePluginInventory` accepted it, and an authenticated `haiku` turn invoked `hcp-session-skills:demo-abc12345` and returned the skill's content. Sandboxed (non-bypass) skill reads were not separately checked.
 
 ### Claude rejection of unapproved permissions
 

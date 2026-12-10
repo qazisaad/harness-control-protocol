@@ -73,6 +73,8 @@ export type HarnessAdapterStartInput = {
   mcpServers?: HarnessAdapterMcpServer[];
   /** Authorized catalogs for adapters that establish conversations during startup. */
   mcpToolsets?: readonly HarnessMcpToolset[];
+  /** Runner-owned plugin directory holding this session's skills; present only when the start payload carries skills. */
+  sessionSkillsDirectory?: string;
 };
 
 export type HarnessMcpToolset = {
@@ -126,6 +128,8 @@ export type HarnessAdapterTurnInput = {
   provider: ProviderInstanceConfig;
   mcpServers?: HarnessAdapterMcpServer[];
   mcpToolsets?: readonly HarnessMcpToolset[];
+  /** The session's installed skills, for adapters that open a native runtime per turn. */
+  sessionSkillsDirectory?: string;
   reviewMcpTool?: HarnessMcpReviewer;
   /** Retained child callbacks must use their confirmed work owner, independently of the current root. */
   reviewNativeWorkMcp?: (workId: string) => HarnessMcpReviewer;
@@ -207,6 +211,8 @@ export type HarnessAdapter = {
   cancelNativeWork?(input: {commandId: string; sessionId: string; work: import("@harness-control/protocol").HarnessNativeWorkRecord;
     provider: ProviderInstanceConfig; startPayload: HcpSessionStartPayload; signal: AbortSignal}): Promise<void>;
   readonly sessionEvents?: true;
+  /** The adapter installs start-payload skills from `sessionSkillsDirectory` for this session only. */
+  readonly sessionSkills?: true;
   /** Instruction placements this adapter delivers natively; omission rejects every instruction. */
   readonly instructionPlacements?: readonly HarnessInstructionPlacement[];
   readonly configurationInheritance?: import("@harness-control/protocol").HarnessConfigurationInheritance;

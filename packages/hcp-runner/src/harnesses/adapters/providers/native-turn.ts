@@ -30,6 +30,7 @@ export function nativeExecutionCapabilities(
     file_inputs: {delivery: ["file_context"], max_bytes: 50 * 1024 * 1024, max_files: 100},
     owned_image_inputs: {max_bytes: HARNESS_OWNED_IMAGE_MAX_BYTES, max_images: HARNESS_OWNED_IMAGE_MAX_COUNT,
       max_total_bytes: HARNESS_OWNED_IMAGE_MAX_TOTAL_BYTES, mime_types: [...HARNESS_OWNED_IMAGE_MIME_TYPES]},
+    ...(driver === "claude" ? {session_skills: true} : {}),
     prompt_context: true,
     structured_output: true,
     streaming: true,
