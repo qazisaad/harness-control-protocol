@@ -312,6 +312,10 @@ export interface RunnerStateStore {
   nextEventSequence(sessionId: string): number;
   appendEvent(event: HcpHarnessEventPayload): void;
   hasSessionEvents(sessionId: string): boolean;
+  /** Sessions with retained events and no recorded exit. */
+  openSessionIds(): string[];
+  /** Every retained event of one session, oldest first. */
+  retainedEvents(sessionId: string): HcpHarnessEventPayload[];
   retainedEventRanges(): HostRetainedEventRanges | undefined;
   /**
    * Records what the control plane durably committed. A `committed` cursor comes from
@@ -735,6 +739,14 @@ abstract class BaseRunnerStateStore implements RunnerStateStore {
 
   hasSessionEvents(sessionId: string): boolean {
     return (this.data.events[sessionId]?.length ?? 0) > 0;
+  }
+
+  openSessionIds(): string[] {
+    return Object.keys(this.data.events).filter(sessionId => this.data.exitedSessions[sessionId] !== true);
+  }
+
+  retainedEvents(sessionId: string): HcpHarnessEventPayload[] {
+    return structuredClone(this.data.events[sessionId] ?? []);
   }
 
   retainedEventRanges(): HostRetainedEventRanges | undefined {

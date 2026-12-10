@@ -43,6 +43,10 @@ The native Codex/Claude drivers replace the old completion-only CLI paths. Their
 
 ## Runner Compatibility
 
+### 0.11.4
+
+Runner-only fix: a restarted runner closes sessions its previous process left open when the control plane asks about them. The wire contract and `protocol_schema_sha256` are unchanged, so 0.11.1 to 0.11.4 runners and control planes interoperate. See [release-0.11.4.md](releases/release-0.11.4.md).
+
 ### 0.11.3
 
 Runner-only fix: Claude sessions with session skills can load them when the runner restricts Claude's builtin tools. The wire contract and `protocol_schema_sha256` are unchanged, so 0.11.1 to 0.11.3 runners and control planes interoperate. See [release-0.11.3.md](releases/release-0.11.3.md).
