@@ -33,7 +33,7 @@ test("a stop for a session an earlier process left mid-turn fails that turn and 
   assert.deepEqual(events.map(event => [event.event_type, event.turn_id, event.sequence]),
     [["turn.failed", "second", 5], ["session.exited", undefined, 6]]);
   for (const event of events) hcpHarnessEventPayloadSchema.parse(event);
-  assert.equal(events[0]!.data.error && (events[0]!.data.error as {code: string}).code, "runner_restarted");
+  assert.equal((events[0]!.data as {error?: {code: string}}).error?.code, "runner_restarted");
   assert.equal(store.hasSessionExit("waiting"), true);
   // The closure is journaled, so a repeated stop is a no-op rather than a refusal.
   assert.deepEqual(await manager.stopSession("waiting", "again"), []);
