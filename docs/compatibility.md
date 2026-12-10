@@ -43,6 +43,10 @@ The native Codex/Claude drivers replace the old completion-only CLI paths. Their
 
 ## Runner Compatibility
 
+### 0.11.3
+
+Runner-only fix: Claude sessions with session skills can load them when the runner restricts Claude's builtin tools. The wire contract and `protocol_schema_sha256` are unchanged, so 0.11.1 to 0.11.3 runners and control planes interoperate. See [release-0.11.3.md](releases/release-0.11.3.md).
+
 ### 0.11.2
 
 Runner-only fix: the demand socket is kept alive with pings and replaced when a pong is missed. The wire contract and `protocol_schema_sha256` are unchanged, so 0.11.1 and 0.11.2 runners and control planes interoperate. See [release-0.11.2.md](releases/release-0.11.2.md).
