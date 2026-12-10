@@ -43,6 +43,10 @@ The native Codex/Claude drivers replace the old completion-only CLI paths. Their
 
 ## Runner Compatibility
 
+### 0.11.2
+
+Runner-only fix: the demand socket is kept alive with pings and replaced when a pong is missed. The wire contract and `protocol_schema_sha256` are unchanged, so 0.11.1 and 0.11.2 runners and control planes interoperate. See [release-0.11.2.md](releases/release-0.11.2.md).
+
 ### 0.11.1
 
 The new optional `skills` start field and the `execution_capabilities.session_skills` flag change the generated message schema, so `protocol_schema_sha256` changes to `6f6817dc92e85acf4495a6c6df334590f244f63f4673e1be5d88b32c3083cf0e`. Control planes that pin the digest must update their pin and runner install command to 0.11.1 together with their runners; strict 0.11.0 parsers reject the new field. See [release-0.11.1.md](releases/release-0.11.1.md).
