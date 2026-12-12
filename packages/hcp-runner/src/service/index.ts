@@ -28,6 +28,7 @@ export type ProcessInspection = {
 };
 
 export type ServiceLifecycleOptions = {
+  connection?: string | undefined;
   /** Also stop an interactive terminal runner holding this connection. */
   replace?: boolean | undefined;
 };
@@ -234,9 +235,9 @@ function describeState(state: ServiceState): string {
  */
 export async function installService(context: RunnerServiceContext, controlPlaneUrl: string, options: ServiceLifecycleOptions = {}): Promise<void> {
   const url = normalizeControlPlaneUrl(controlPlaneUrl);
-  const directory = connectionDirectory(url, context.home);
+  const directory = connectionDirectory(url, context.home, options.connection);
   const configPath = await savedConfigPath(directory);
-  const connect = `hcp-runner connect ${url}`;
+  const connect = `hcp-runner connect ${url}${options.connection ? " --connection " + options.connection : ""}`;
   if (!configPath) throw new RunnerServiceError(`This computer has no saved connection for ${url}. Run \`${connect}\` first and approve it in your browser.`);
   if (!await loadRunnerCredential(await loadRunnerConfig(configPath))) {
     throw new RunnerServiceError(`This connection is not approved yet. Run \`${connect}\`, approve it in your browser, press Ctrl+C, then run this command again.`);
@@ -288,7 +289,7 @@ async function stopService(context: RunnerServiceContext, service: ConnectionSer
 /** Pair under connection ownership, then use the existing verified runtime update/install lifecycle. */
 export async function setupService(context: RunnerServiceContext, controlPlaneUrl: string, prepare: () => Promise<number>, options: ServiceLifecycleOptions = {}): Promise<void> {
   const url = normalizeControlPlaneUrl(controlPlaneUrl);
-  const service = serviceFor(context, connectionDirectory(url, context.home));
+  const service = serviceFor(context, connectionDirectory(url, context.home, options.connection));
   const previousState = await context.manager.state(service.name);
   const wasLoaded = previousState.kind !== "not_loaded";
   await ensureConnectionFree(context, service, { replace: options.replace });
@@ -303,18 +304,18 @@ export async function setupService(context: RunnerServiceContext, controlPlaneUr
   await installService(context, url, options);
 }
 
-export async function uninstallService(context: RunnerServiceContext, controlPlaneUrl: string): Promise<void> {
+export async function uninstallService(context: RunnerServiceContext, controlPlaneUrl: string, options: ServiceLifecycleOptions = {}): Promise<void> {
   const url = normalizeControlPlaneUrl(controlPlaneUrl);
-  const service = serviceFor(context, connectionDirectory(url, context.home));
+  const service = serviceFor(context, connectionDirectory(url, context.home, options.connection));
   const definitionPath = context.manager.definitionPath(service.name);
   await ensureConnectionFree(context, service, { replace: false, refuseTerminal: false });
   await rm(definitionPath, { force: true });
-  context.log(`Stopped and removed the background service for ${url}. Your setup is saved; run \`hcp-runner connect ${url}\` to connect in a terminal.`);
+  context.log(`Stopped and removed the background service for ${url}. Your setup is saved; run \`hcp-runner connect ${url}${options.connection ? " --connection " + options.connection : ""}\` to connect in a terminal.`);
 }
 
-export async function serviceStatus(context: RunnerServiceContext, controlPlaneUrl: string): Promise<ServiceState> {
+export async function serviceStatus(context: RunnerServiceContext, controlPlaneUrl: string, options: ServiceLifecycleOptions = {}): Promise<ServiceState> {
   const url = normalizeControlPlaneUrl(controlPlaneUrl);
-  const service = serviceFor(context, connectionDirectory(url, context.home));
+  const service = serviceFor(context, connectionDirectory(url, context.home, options.connection));
   const state = await context.manager.state(service.name);
   const ready = await readRunnerReady(service.directory);
   context.log(`Background service for ${url}: ${describeState(state)}.`);

@@ -39,8 +39,22 @@ export type ConnectionOwnerOptions = {
 
 export const ALREADY_RUNNING = "HCP is already running for this server. Check the connection status in your app. To restart a terminal connection, press Ctrl+C in that terminal, then run this command again. For a background service, use `hcp-runner service status <control-plane-url>`.";
 
-export function connectionDirectory(controlPlaneUrl: string, home: string = homedir()): string {
-  const key = createHash("sha256").update(normalizeControlPlaneUrl(controlPlaneUrl)).digest("hex").slice(0, 16);
+/** The optional opaque key separates local state for grants on one server. */
+export function connectionKey(runnerId: string): string | undefined {
+  return /[.]hcp-([a-f0-9]{32})$/.exec(runnerId)?.[1];
+}
+
+export function parseConnection(args: string[]): { args: string[]; connection?: string } {
+  const index = args.indexOf("--connection");
+  if (index === -1) return { args };
+  const connection = args[index + 1];
+  if (!connection || !/^[a-f0-9]{32}$/.test(connection) || args.lastIndexOf("--connection") !== index)
+    throw new Error("--connection requires one 32-character lowercase hex key.");
+  return { args: [...args.slice(0, index), ...args.slice(index + 2)], connection };
+}
+
+export function connectionDirectory(controlPlaneUrl: string, home: string = homedir(), connection?: string): string {
+  const key = createHash("sha256").update(normalizeControlPlaneUrl(controlPlaneUrl) + (connection ? "\0" + connection : "")).digest("hex").slice(0, 16);
   return join(home, ".hcp-runner", "connections", key);
 }
 

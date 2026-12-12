@@ -43,6 +43,10 @@ The native Codex/Claude drivers replace the old completion-only CLI paths. Their
 
 ## Runner Compatibility
 
+### 0.12.0
+
+Use `setup <url> --connection <32 lowercase hex digits>` to run independent connections to one server. Use the same key for connect, service install, status and uninstall. Each gets a separate service, configuration, state and credential on the shared runtime. Unkeyed commands keep the existing installation. The runner ID ends in `.hcp-<key>` for keyed connections. The key is public routing metadata, never authorization. No wire schema changes.
+
 ### 0.11.4
 
 Runner-only fix: a restarted runner closes sessions its previous process left open when the control plane asks about them. The wire contract and `protocol_schema_sha256` are unchanged, so 0.11.1 to 0.11.4 runners and control planes interoperate. See [release-0.11.4.md](releases/release-0.11.4.md).

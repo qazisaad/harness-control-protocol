@@ -22,7 +22,7 @@ import { writeRunnerReady } from "./service/ready.js";
 import { KeepAwake } from "./host/keep-awake.js";
 import { RUNNER_DRAIN_TIMEOUT_MS, drainActiveWork } from "./host/drain.js";
 import { checkControlPlane, httpTestHooks } from "./control-plane-check/index.js";
-import { ALREADY_RUNNING, ConnectionOwnership, acquireStateOwnership, connectionDirectory, type StateOwnership } from "./ownership.js";
+import { ALREADY_RUNNING, ConnectionOwnership, acquireStateOwnership, connectionKey, connectionDirectory, type StateOwnership } from "./ownership.js";
 import { createDevelopmentHmacProofSigner } from "./mcp/McpAttachmentClient.js";
 import { JsonRunnerStateStore, defaultRunnerStatePath } from "./state/index.js";
 import {
@@ -146,7 +146,7 @@ export async function main(argv: string[] = process.argv.slice(2), home: string 
 
     try {
       const config = await loadRunnerConfig(configPath);
-      const directory = connectionDirectory(config.control_plane_url, home);
+      const directory = connectionDirectory(config.control_plane_url, home, connectionKey(config.runner_id));
       const ownership = ConnectionOwnership.acquire(directory);
       if (ownership === "already_running") {
         console.error(ALREADY_RUNNING + " The requested config was not started.");

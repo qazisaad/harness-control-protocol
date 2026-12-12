@@ -5,7 +5,7 @@ import { shellCommandLine } from "../harnesses/adapters/providers/cli-process.js
 import { createDefaultHarnessAdapterRegistry } from "../harnesses/adapters/registry.js";
 import { PROVIDER_RELEASES, isProviderSetupAgent, reportedReleaseVersion } from "../harnesses/provider-releases.js";
 import { ProviderInstanceRegistry } from "../host/provider-registry.js";
-import { ConnectionOwnership, connectionDirectory } from "../ownership.js";
+import { ConnectionOwnership, connectionKey, connectionDirectory } from "../ownership.js";
 import { ProviderSetup, defaultProviderInstallRoot, npmPackageInstaller, type ProviderPackageInstaller, type ProviderSetupAction } from "./index.js";
 
 export const PROVIDERS_USAGE = [
@@ -71,7 +71,7 @@ export async function runProvidersCommand(args: string[], home: string, installe
     }
 
     // The running runner holds this configuration in memory; a second writer would be overwritten or refused.
-    const ownership = ConnectionOwnership.acquire(connectionDirectory(config.control_plane_url, home));
+    const ownership = ConnectionOwnership.acquire(connectionDirectory(config.control_plane_url, home, connectionKey(config.runner_id)));
     if (ownership === "already_running") {
       console.error("HCP is running with this configuration. Press Ctrl+C in its terminal, run this command again, then reconnect. Apps can also install agents remotely when you allow it in provider_setup.");
       return 1;

@@ -12,11 +12,12 @@ import { isProviderSetupAgent, PROVIDER_RELEASES } from "./harnesses/provider-re
 import { shellCommandLine } from "./harnesses/adapters/providers/cli-process.js";
 import { loadRunnerCredential, requestConnectionToken, RunnerAuthorizationRejected, normalizeControlPlaneUrl, pairWithReferenceControlPlane, writeRunnerCredentials } from "./pairing/index.js";
 
-import { ALREADY_RUNNING, ConnectionOwnership, connectionDirectory } from "./ownership.js";
+import { ALREADY_RUNNING, ConnectionOwnership, parseConnection, connectionKey, connectionDirectory } from "./ownership.js";
 
 export type ConnectOptions = {
   controlPlaneUrl: string;
   configPath: string;
+  connection?: string;
   connectionDirectory: string;
   identityPath: string;
   providers?: string[] | undefined;
@@ -24,11 +25,12 @@ export type ConnectOptions = {
   openBrowser: boolean;
 };
 
-export function parseConnectOptions(args: string[], home: string = homedir()): ConnectOptions {
+export function parseConnectOptions(input: string[], home: string = homedir()): ConnectOptions {
+  const { args, connection } = parseConnection(input);
   if (!args[0]) throw new Error("Usage: hcp-runner connect <control-plane-url> [--config path] [--providers codex,claude,opencode,antigravity] [--pair] [--no-browser]");
   const controlPlaneUrl = normalizeControlPlaneUrl(args[0]);
-  const directory = connectionDirectory(controlPlaneUrl, home);
-  const options: ConnectOptions = { controlPlaneUrl, connectionDirectory: directory, identityPath: join(home, ".hcp-runner", "identity.json"), configPath: join(directory, "runner.json"), pair: false, openBrowser: true };
+  const directory = connectionDirectory(controlPlaneUrl, home, connection);
+  const options: ConnectOptions = { ...(connection && {connection}), controlPlaneUrl, connectionDirectory: directory, identityPath: join(home, ".hcp-runner", "identity.json"), configPath: join(directory, "runner.json"), pair: false, openBrowser: true };
   for (let index = 1; index < args.length; index++) {
     const arg = args[index];
     if (arg === "--pair") options.pair = true;
@@ -126,9 +128,13 @@ export async function connectMachine(options: ConnectOptions, run: (path: string
     if (existing) {
       config = await loadRunnerConfig(configPath);
       if (normalizeControlPlaneUrl(config.control_plane_url) !== options.controlPlaneUrl) throw new Error("This config belongs to another control plane. Use its URL or a different --config path.");
-      if (await installationIdentity(options.identityPath, config.runner_id) !== config.runner_id) throw new Error("This configuration belongs to a different HCP installation. Use this installation’s saved configuration; do not copy machine credentials between installations.");
+      const key = connectionKey(config.runner_id);
+      if (key !== options.connection) throw new Error("This config belongs to a different connection.");
+      const installation = key ? config.runner_id.slice(0, -key.length - 5) : config.runner_id;
+      if (await installationIdentity(options.identityPath, installation) !== installation) throw new Error("This configuration belongs to a different HCP installation. Use this installation’s saved configuration; do not copy machine credentials between installations.");
     } else {
-      const runnerId = await installationIdentity(options.identityPath);
+      const installation = await installationIdentity(options.identityPath);
+      const runnerId = options.connection ? installation + ".hcp-" + options.connection : installation;
       config = RunnerConfigSchema.parse({ runner_id: runnerId, host_id: hostname(), control_plane_url: options.controlPlaneUrl,
         credentials_path: join(dirname(configPath), "credentials.json"), state_path: join(dirname(configPath), "state.json"),
         workspaces: [], workspace_management: { allowed_roots: [parse(homedir()).root] }, provider_instances: [] });

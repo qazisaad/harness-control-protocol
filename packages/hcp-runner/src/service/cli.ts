@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { acquireStateOwnership } from "../ownership.js";
+import { parseConnection, acquireStateOwnership } from "../ownership.js";
 import { ProviderInstallError, npmPackageInstaller, type ProviderPackageInstaller } from "../provider-setup/index.js";
 import { RunnerServiceError, installService, serviceStatus, uninstallService, updateRunner, type RunnerServiceContext } from "./index.js";
 import { ServiceCommandError, ServiceUnsupportedPlatformError, execServiceCommand, serviceManager, type ServiceCommandRunner } from "./manager.js";
@@ -43,7 +43,12 @@ export type ServiceCliDependencies = {
 /** `hcp-runner service …` and `hcp-runner update`. Expected failures print their message and exit 1. */
 export async function runServiceCommand(command: "service" | "update", args: string[], home: string, runnerVersion: string, dependencies: ServiceCliDependencies = {}): Promise<number> {
   let parsed: ServiceCommand;
-  try { parsed = parseServiceCommand(command, args); }
+  let connection: string | undefined;
+  try {
+    const input = command === "service" ? parseConnection(args) : { args };
+    connection = input.connection;
+    parsed = parseServiceCommand(command, input.args);
+  }
   catch (error: unknown) {
     if (!(error instanceof Error)) throw error;
     console.error(error.message);
@@ -52,10 +57,10 @@ export async function runServiceCommand(command: "service" | "update", args: str
   }
   try {
     const context = createServiceContext(home, runnerVersion, dependencies);
-    if (parsed.kind === "status") await serviceStatus(context, parsed.controlPlaneUrl);
+    if (parsed.kind === "status") await serviceStatus(context, parsed.controlPlaneUrl, { connection });
     else await withServiceOperation(home, async () => {
-      if (parsed.kind === "install") await installService(context, parsed.controlPlaneUrl, parsed.replace ? { replace: true } : {});
-      else if (parsed.kind === "uninstall") await uninstallService(context, parsed.controlPlaneUrl);
+      if (parsed.kind === "install") await installService(context, parsed.controlPlaneUrl, { connection, replace: parsed.replace });
+      else if (parsed.kind === "uninstall") await uninstallService(context, parsed.controlPlaneUrl, { connection });
       else if (parsed.kind === "update") await updateRunner(context, parsed.version);
     });
     return 0;

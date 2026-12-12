@@ -77,6 +77,25 @@ test("guided setup exchanges once, saves private config, starts immediately, and
     await connectMachine(options,async()=>0);
     assert.deepEqual(JSON.parse(await readFile(options.identityPath,"utf8")),firstIdentity);
     assert.equal(pairingCount,2);
+    const legacyConfig = await readFile(options.configPath, "utf8");
+    const scoped = (key: string) => parseConnectOptions([base, "--connection", key.repeat(32), "--no-browser"], dir);
+    assert.throws(() => scoped("!"), /hex key/);
+    await connectMachine(scoped("a"), async first => {
+      const a = await loadRunnerConfig(first);
+      assert.equal(a.runner_id, firstIdentity.runner_id + ".hcp-" + "a".repeat(32));
+      await connectMachine(scoped("b"), async second => {
+        const b = await loadRunnerConfig(second);
+        assert.notEqual(a.credentials_path, b.credentials_path);
+        assert.notEqual(a.state_path, b.state_path);
+        assert.deepEqual(b.workspaces, []);
+        return 0;
+      });
+      return 0;
+    });
+    const paired = pairingCount;
+    await connectMachine(scoped("a"), async () => 0);
+    assert.equal(pairingCount, paired);
+    assert.equal(await readFile(options.configPath, "utf8"), legacyConfig);
     const anotherEndpoint = parseConnectOptions([base.replace("127.0.0.1","localhost"),"--providers","codex","--no-browser","--config",join(dir,"custom.json")],dir);
     await connectMachine(anotherEndpoint, async path => {
       assert.equal((await loadRunnerConfig(path)).runner_id,firstIdentity.runner_id);

@@ -488,3 +488,22 @@ describe("background service", () => {
     assert.deepEqual(unrelated, { alive: true, isHcpRunner: false });
   });
 });
+
+it("one runtime keeps independent services for two grants on the same server", async () => {
+  const f = await fixture({ healthy: ["0.6.0"] });
+  try {
+    await installService(f.context, URL);
+    const connection = "a".repeat(32);
+    const directory = connectionDirectory(URL, f.home, connection);
+    await mkdir(directory, { recursive: true });
+    const identity = {runner_id: "runner-1.hcp-" + connection, host_id: "host-1", control_plane_url: URL};
+    const credentials_path = join(directory, "credentials.json");
+    await writeFile(join(directory, "runner.json"), JSON.stringify({...identity, credentials_path}));
+    await writeRunnerCredentials(credentials_path, {...identity, credential_id:"second", credential_secret:"s", issued_at:new Date().toISOString(), mcp_proof_secret:"m"});
+    await setupService(f.context, URL, async () => 0, {connection});
+    assert.equal(f.loaded.size, 2);
+    assert.equal(f.installs.length, 1);
+    await uninstallService(f.context, URL, {connection});
+    assert.deepEqual([...f.loaded], [f.name]);
+  } finally { await f.cleanup(); }
+});

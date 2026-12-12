@@ -16,7 +16,7 @@ export async function setupMachine(args: string[], home: string, version: string
   }
   console.log("Setting up a background runner. Updating restarts installed HCP services and interrupts active turns.");
   const context = createServiceContext(home, version, dependencies);
-  await withServiceOperation(home, () => setupService(context, options.controlPlaneUrl, () => connectMachine(options, async () => 0), { replace }));
+  await withServiceOperation(home, () => setupService(context, options.controlPlaneUrl, () => connectMachine(options, async () => 0), { replace, connection: options.connection }));
   console.log("Setup complete. You can close this terminal. Run the same command to update or reconnect.");
   return 0;
 }
