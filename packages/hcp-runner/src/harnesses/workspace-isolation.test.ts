@@ -29,7 +29,7 @@ function makeFixture(repoPath: string, worktreeRoot: string) {
       return { adapter_session_id: input.payload.session_id };
     },
     async sendTurn() {
-      return [];
+      return [{event_type: "turn.completed", data: {status: "completed", final_output: {exit_reason: "completed"}}}];
     },
     async cancelTurn() {
       return [];
@@ -117,6 +117,13 @@ test("parallel git_worktree sessions get distinct isolated directories, retain e
     assert.notEqual(cwdA, cwdB);
     assert.equal(startedCwds.includes(cwdA), true);
     assert.equal(startedCwds.includes(cwdB), true);
+
+    const initial = eventsA.find(e => e.event_type === "extension.worktree.git");
+    assert.ok(initial);
+    assert.ok(initial.data.fields && typeof initial.data.fields === "object" && !("branch" in initial.data.fields));
+    execFileSync("git", ["switch", "-c", "feature/observed"], {cwd: cwdA});
+    const result = await manager.sendTurn({session_id: "sess-a", turn_id: "turn-a", input: "inspect"});
+    assert.partialDeepStrictEqual(result.find(e => e.event_type === "extension.worktree.git")?.data, {fields: {branch: "feature/observed"}});
 
     // Edits in worktree A do not leak to worktree B or source repo.
     await writeFile(join(cwdA, "README.md"), "edited-by-a\n", "utf8");

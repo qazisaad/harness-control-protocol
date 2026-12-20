@@ -6,7 +6,7 @@ import {
   type HcpWorktreeCleanupResultPayload,
   type WorkspacePreflightCompleted,
 } from "@harness-control/protocol";
-import {detectWorkspaceGit} from "../workspaces/git.js";
+import {detectWorkspaceGit, observeGitHead} from "../workspaces/git.js";
 import {WorktreeIsolationError, WorktreeManager, defaultWorktreeRoot, worktreeEventMetadata, type PreparedWorktree} from "../workspaces/worktree.js";
 import { harnessOutputSchemaSchema, harnessPromptContextSchema, harnessNativePolicyReadbackSchema, harnessNativeMcpCatalogReadbackSchema, nativeConversationHistorySchema, hcpConversationResultPayloadSchema, hcpHarnessEventPayloadSchema, type HcpConversationRequestPayload, type HcpConversationResultPayload } from "@harness-control/protocol";
 import {harnessNativeFeedbackCapabilitiesSchema, harnessNativeFeedbackOperationSchema, harnessNativeFeedbackResultSchema} from "@harness-control/protocol";
@@ -1393,6 +1393,7 @@ export class HarnessSessionManager {
         local_capabilities: localCapabilityLease?.capabilities.map((capability) => capability.id) ?? [],
       }),
     ];
+    if (worktree) events.push(await this.#observeWorktree(payload.session_id, worktree));
     events.push(...prepared.activateEvents());
 
     if (localCapabilityLease) {
@@ -2391,6 +2392,11 @@ export class HarnessSessionManager {
       emitAdapterEvent(adapterEvent);
     }
 
+    if (terminalEventType && session.worktree && this.#sessions.get(payload.session_id) === session) {
+      const observed = await this.#observeWorktree(payload.session_id, session.worktree);
+      if (onEvent) onEvent(observed);
+      else events.push(observed);
+    }
     if (terminalEventType) await this.#recordAudit({
       event: terminalEventType,
       session_id: payload.session_id,
@@ -2580,6 +2586,16 @@ export class HarnessSessionManager {
     }
 
     return provider;
+  }
+
+  async #observeWorktree(sessionId: string, worktree: PreparedWorktree): Promise<HcpHarnessEventPayload> {
+    // Preflight describes the source checkout. Only the isolated folder can report the agent's HEAD.
+    const git = await observeGitHead(worktree.worktreePath);
+    return this.#event(sessionId, undefined, "extension.worktree.git", {fields: {
+      ...(git?.branch ? {branch: git.branch} : {}),
+      ...(git?.head_commit ? {head_commit: git.head_commit} : {}),
+      ...(git?.dirty === undefined ? {} : {dirty: git.dirty}),
+    }});
   }
 
   /**

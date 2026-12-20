@@ -23,26 +23,20 @@ function git(cwd: string, args: string[]): Promise<string | undefined> {
  */
 export async function detectWorkspaceGit(path: string): Promise<HcpWorkspaceGit | undefined> {
   if ((await git(path, ["rev-parse", "--is-inside-work-tree"]))?.trim() !== "true") return undefined;
-  const [remotes, head, branch, roots, status] = await Promise.all([
+  const [remotes, roots, state] = await Promise.all([
     git(path, ["remote"]),
-    git(path, ["rev-parse", "--verify", "-q", "HEAD"]),
-    git(path, ["symbolic-ref", "--short", "-q", "HEAD"]),
     git(path, ["rev-list", "--max-parents=0", "HEAD"]),
-    git(path, ["status", "--porcelain=v1"]),
+    observeGitHead(path),
   ]);
   const names = remotes?.split("\n").map(name => name.trim()).filter(Boolean) ?? [];
   const remoteName = names.includes("origin") ? "origin" : names.length === 1 ? names[0] : undefined;
   const remote = remoteName ? (await git(path, ["remote", "get-url", remoteName]))?.trim() : undefined;
-  const headCommit = head?.trim();
   // A history can have several parentless commits (merged histories); the sorted first is stable.
   const rootCommit = roots?.split("\n").map(line => line.trim()).filter(line => HASH.test(line)).sort()[0];
-  const branchName = branch?.trim();
   const result: HcpWorkspaceGit = {
     ...(remote ? { remote: redactGitRemote(remote).slice(0, 2048) } : {}),
     ...(rootCommit ? { root_commit: rootCommit } : {}),
-    ...(branchName ? { branch: branchName.slice(0, 512) } : {}),
-    ...(headCommit && HASH.test(headCommit) ? { head_commit: headCommit } : {}),
-    ...(status === undefined ? {} : { dirty: status.trim().length > 0 }),
+    ...state,
   };
   return result;
 }
@@ -60,4 +54,20 @@ export async function withWorkspaceGit<T extends Pick<HcpWorkspaceSnapshot, "pat
   };
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, result.length) }, worker));
   return result;
+}
+
+/** Sample the changing worktree fields without walking repository history on each turn. */
+export async function observeGitHead(path: string): Promise<Pick<HcpWorkspaceGit, "branch" | "head_commit" | "dirty">> {
+  const [head, branch, status] = await Promise.all([
+    git(path, ["rev-parse", "--verify", "-q", "HEAD"]),
+    git(path, ["symbolic-ref", "--short", "-q", "HEAD"]),
+    git(path, ["status", "--porcelain=v1"]),
+  ]);
+  const headCommit = head?.trim();
+  const branchName = branch?.trim();
+  return {
+    ...(branchName ? { branch: branchName.slice(0, 512) } : {}),
+    ...(headCommit && HASH.test(headCommit) ? { head_commit: headCommit } : {}),
+    ...(status === undefined ? {} : { dirty: status.trim().length > 0 }),
+  };
 }
