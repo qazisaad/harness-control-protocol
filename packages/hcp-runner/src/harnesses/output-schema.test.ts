@@ -15,6 +15,7 @@ import {
 import { ProviderInstanceConfigSchema, RunnerConfigSchema } from "../config/index.js";
 import { ClaudeHarnessAdapter } from "./adapters.js";
 import { createClaudeTurn, type ClaudeQueryFactory } from "./adapters/providers/claude-runtime.js";
+import { codexOutputSchema, decodeCodexOutput } from "./adapters/providers/codex-output.js";
 import type { CodexRpc } from "./adapters/providers/codex-rpc.js";
 import { runRetainedCodexTurn, type CodexRuntimeLease } from "./adapters/providers/codex-runtime.js";
 import { NATIVE_TURN_LIMITS, NativeTurnMonitor } from "./adapters/providers/native-turn-monitor.js";
@@ -187,6 +188,21 @@ test("manager forwards output_schema from first_turn and sendTurn, and rejects u
   }
 });
 
+test("Codex restores optional fields in list items and preserves explicit nullable values", () => {
+  const item = { type: "object", additionalProperties: false, required: ["id"],
+    properties: { id: { type: "integer" }, body: { type: "string" },
+      note: { anyOf: [{type: "string"}, {type: "null"}] } } };
+  const schema: HarnessOutputSchema = { type: "object", additionalProperties: false,
+    properties: { issues: { type: "array", items: item } }, required: ["issues"] };
+  assert.partialDeepStrictEqual(codexOutputSchema(schema), { properties: { issues: { items: {
+    required: ["id", "body", "note"], properties: { body: {anyOf: [{type: "string"}, {type: "null"}]},
+      note: item.properties.note }
+  } } } });
+  assert.deepEqual(decodeCodexOutput(schema, '{"issues":[{"id":1,"body":null,"note":null},{"id":2,"body":"","note":"ok"}]}'),
+    {issues: [{id: 1, note: null}, {id: 2, body: "", note: "ok"}]});
+  assert.deepEqual(item.required, ["id"]);
+});
+
 test("Codex forwards outputSchema on turn/start, parses structured_output, and fails closed on non-JSON", async () => {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), "hcp-codex-output-schema-")));
   const makeRpc = (replyText: string) => {
@@ -258,7 +274,9 @@ test("Codex forwards outputSchema on turn/start, parses structured_output, and f
   };
 
   try {
-    const valid = makeRpc('{"summary":"green","score":99}');
+    const optional: HarnessOutputSchema = { type: "object", additionalProperties: false,
+      properties: {issue: {...SAMPLE_SCHEMA, required: ["summary"]}}, required: ["issue"] };
+    const valid = makeRpc('{"issue":{"summary":"green","score":null}}');
     const lease: CodexRuntimeLease = {
       rpc: valid.rpc,
       settings: cachedSettings,
@@ -285,7 +303,7 @@ test("Codex forwards outputSchema on turn/start, parses structured_output, and f
             session_id: "session-1",
             turn_id: "turn-1",
             input: "Return JSON",
-            output_schema: SAMPLE_SCHEMA,
+            output_schema: optional,
           },
           provider: ProviderInstanceConfigSchema.parse({ id: "provider", driver_kind: "codex" }),
           session: { adapter_session_id: "session-1" },
@@ -300,9 +318,13 @@ test("Codex forwards outputSchema on turn/start, parses structured_output, and f
       monitor.close();
     }
     const turnStart = valid.calls.find(call => call.method === "turn/start");
-    assert.deepEqual((turnStart?.params as { outputSchema?: unknown })?.outputSchema, SAMPLE_SCHEMA);
-    assert.deepEqual(output.structured_output, { summary: "green", score: 99 });
-    assert.equal(output.final_text, '{"summary":"green","score":99}');
+    assert.deepEqual((turnStart?.params as { outputSchema?: unknown })?.outputSchema, {
+      ...optional, properties: {issue: {...SAMPLE_SCHEMA, properties: {
+        summary: {type: "string"}, score: {anyOf: [{type: "integer"}, {type: "null"}]},
+      }}},
+    });
+    assert.deepEqual(output.structured_output, { issue: {summary: "green"} });
+    assert.equal(output.final_text, '{"issue":{"summary":"green","score":null}}');
 
     const invalid = makeRpc("not json at all");
     const invalidLease: CodexRuntimeLease = {

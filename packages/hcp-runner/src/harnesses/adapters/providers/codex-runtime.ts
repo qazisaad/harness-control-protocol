@@ -1,3 +1,4 @@
+import { codexOutputSchema, decodeCodexOutput } from "./codex-output.js";
 import {nativeTurnImages} from "./native-images.js";
 import {portableItemObservation} from "../../portable-history.js";
 import {nativePlanObservation} from "./native-plan.js";
@@ -458,9 +459,10 @@ async function executeCodexTurn(input: Parameters<NativeTurn>[0], signal: AbortS
             return reject(new HarnessAdapterError("structured_output_missing", "Codex completed without returning final text for the requested output_schema."));
           }
           try {
-            structuredOutput = JSON.parse(finalText);
+            structuredOutput = decodeCodexOutput(input.payload.output_schema, finalText);
             hasStructuredOutput = true;
-          } catch {
+          } catch (error) {
+            if (!(error instanceof SyntaxError)) throw error;
             if (nativeAdmission) input.completeNativeExecution?.(nativeAdmission, "failed", {...retainedFinalText(finalText, input.publishContent), context, ...(usage ? {usage} : {})});
             settled = true; live = false;
             return reject(new HarnessAdapterError("structured_output_invalid", "Codex returned non-JSON output for the requested output_schema."));
@@ -557,7 +559,7 @@ async function executeCodexTurn(input: Parameters<NativeTurn>[0], signal: AbortS
         ...(effort ? { effort } : {}),
         collaborationMode: {mode: input.payload.mode === "plan" ? "plan" : "default",
           settings: {model: selection.model, reasoning_effort: effort ?? null, developer_instructions: null}},
-        ...(input.payload.output_schema ? { outputSchema: input.payload.output_schema } : {}),
+        ...(input.payload.output_schema ? { outputSchema: codexOutputSchema(input.payload.output_schema) } : {}),
         input: input.payload.goal?.action === "resume" ? [] : [{ type: "text", text: continuation
           ? (continuation.outcome.kind === "declined" ? "The user declined the pending tool call. Continue without executing it."
             : "Continue using the result of the separately approved tool operation recorded above.")

@@ -121,9 +121,13 @@ test("parallel git_worktree sessions get distinct isolated directories, retain e
     const initial = eventsA.find(e => e.event_type === "extension.worktree.git");
     assert.ok(initial);
     assert.ok(initial.data.fields && typeof initial.data.fields === "object" && !("branch" in initial.data.fields));
+    assert.partialDeepStrictEqual(initial.data.fields, {
+      head_commit: execFileSync("git", ["rev-parse", "HEAD"], {cwd: repoDir, encoding: "utf8"}).trim(), dirty: false,
+    });
+    await writeFile(join(cwdA, "local.txt"), "untracked");
     execFileSync("git", ["switch", "-c", "feature/observed"], {cwd: cwdA});
     const result = await manager.sendTurn({session_id: "sess-a", turn_id: "turn-a", input: "inspect"});
-    assert.partialDeepStrictEqual(result.find(e => e.event_type === "extension.worktree.git")?.data, {fields: {branch: "feature/observed"}});
+    assert.partialDeepStrictEqual(result.find(e => e.event_type === "extension.worktree.git")?.data, {fields: {branch: "feature/observed", dirty: true}});
 
     // Edits in worktree A do not leak to worktree B or source repo.
     await writeFile(join(cwdA, "README.md"), "edited-by-a\n", "utf8");
