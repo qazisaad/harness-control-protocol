@@ -45,7 +45,8 @@ A refused start is a nack with `not_applied: true`. A refused turn is `turn.fail
 | Codex with `CODEX_ACCESS_TOKEN` or `CODEX_API_KEY` set | `conflicting_credentials`. The variable can override the profile's login. |
 | Codex, workload identity | `unsupported`. See [workload identity](#workload-identity). |
 | Claude, any sign-in | `unsupported`. The pinned Agent SDK (0.3.267) reports an email, an organization name and the kind of backend, but no stable account identifier. This includes API keys, Bedrock, Vertex, Foundry and workload identity. |
-| Antigravity, OpenCode, ACP | `unsupported`. The runner has no supported identity readback for them. |
+| Antigravity, Google login or Google Cloud | `unsupported`. With agy 1.6.2 a fresh profile directory still saw the operating-system user's login. ACP did not report a stable session account. |
+| OpenCode, ACP | `unsupported`. The runner has no supported identity readback for them. |
 
 `method` reserves `api_key`, `cloud_provider` and `workload_identity`, but no agent produces them in this release. A consumer must not offer them as protected choices. All of these sign-ins keep working for sessions without `required_authentication`.
 
@@ -53,11 +54,13 @@ Two Codex instances must not share a home folder, an alias of it, or one `auth.j
 
 ### Workload identity
 
-Neither route is implemented. This records what a driver would need, from reading the vendors' published code; no workload login was tested.
+The following routes require separate verification. This records what a driver would need, from reading the vendors' published code; no workload login was tested.
 
 - **Codex, ChatGPT workspace: the viable candidate.** Codex 0.179.0 selects workload identity from `OPENAI_FEDERATION_RULE_ID` with a token file or a SPIFFE socket, and then ignores the stored login. It keeps the first account, user and membership for the life of the process and rejects a refresh that returns another, which is the isolation a business workspace login lacks. `account/read` can report the user and workspace. A driver must still separate this from other external tokens, which Codex reports the same way (`chatgptAuthTokens`), decide which environment settings belong to the instance, and be tested against a real federation rule.
 - **Codex, OpenAI API project: not provable yet.** Codex pins the service account and project internally, but its app-server reports only an API key.
 - **Claude: not provable yet.** The pinned Claude executable contains workload identity settings (`ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_SERVICE_ACCOUNT_ID`), but the Agent SDK does not report which account was used. Configured values are a request, not proof.
+
+- **Antigravity.** A separate `agy login --status` process cannot prove which identity a running ACP session uses. A credential path cannot establish that either. See [Google Cloud configuration](provider-setup.md#antigravity-sign-in).
 
 ## Limits
 

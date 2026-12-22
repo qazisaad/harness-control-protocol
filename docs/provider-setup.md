@@ -77,3 +77,11 @@ The runner records each result for 24 hours. Sending the same request id again r
 **Unknown outcomes.** If the connection drops or your wait times out during an install, the outcome is unknown. The install keeps running on the machine. Read capabilities when the runner reconnects, or resend the same request id to receive the recorded result. Do not send a new id until you know the first one finished.
 
 Only machine owners should be able to trigger setup. Bind requests and results to the authenticated runner connection, and expire queued requests.
+
+## Antigravity sign-in
+
+For standalone sessions without a required account, personal sign-in uses `agy acp --login`. Other profiles running under the same operating-system user may share that login. A new profile folder does not guarantee isolation.
+
+For Google Cloud, set `AGY_ADC_AUTH=true`, `GOOGLE_APPLICATION_CREDENTIALS` (absolute path to your credentials file) and `GOOGLE_CLOUD_PROJECT` in the provider instance environment. Set `GOOGLE_CLOUD_LOCATION` if needed. Keep credentials out of the config itself. Fix Cloud authentication through the credential source. Running the personal login command changes the shared Google login.
+
+**Upgrade from 0.13.0.** Profiles with an invalid flag such as `yes`, or an explicit credential file without ADC enabled, now refuse to launch. Earlier versions could use personal sign-in instead. Neither sign-in method supports [protected sessions](provider-authentication.md).

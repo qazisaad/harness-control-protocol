@@ -118,6 +118,11 @@ test("sign-in guidance matches the profile, and a flag agy would ignore is refus
   assert.match((await owner.probe(ignored)).message!, /AGY_ADC_AUTH/);
   await assert.rejects(owner.startSession({payload: f.start("ignored", "workload"), provider: ignored}), {code: "antigravity_provider_configuration_invalid"});
 
+  const fileOnly = {...cloud!, env: {GOOGLE_APPLICATION_CREDENTIALS: workload.GOOGLE_APPLICATION_CREDENTIALS}};
+  assert.match((await owner.probe(fileOnly)).message!, /AGY_ADC_AUTH=true/);
+  await assert.rejects(owner.startSession({payload: f.start("file-only", "workload"), provider: fileOnly}),
+    {code: "antigravity_provider_configuration_invalid"});
+
   const unused = await owner.observeAuthentication({provider: {...personal!, env: {GOOGLE_APPLICATION_CREDENTIALS: "/credentials/workload.json"}},
     peers: [], signal: AbortSignal.timeout(1_000)});
   assert.match(unused.message, /not used for sign-in/);

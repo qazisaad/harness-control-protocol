@@ -18,7 +18,14 @@ export function usesApplicationDefaultCredentials(provider: ProviderInstanceConf
 /** A sign-in setting that `agy` would ignore without an error, running on the machine's Google account instead. */
 export function antigravitySignInProblem(provider: ProviderInstanceConfig): string | undefined {
   const flag = antigravityProcessEnvironment(provider).AGY_ADC_AUTH ?? "";
-  if (enabledFlags.includes(flag) || disabledFlags.includes(flag)) return undefined;
+  if (enabledFlags.includes(flag)) return undefined;
+  if (disabledFlags.includes(flag)) {
+    // A credential file explicitly assigned to this profile signals workload intent.
+    // An unrelated application can also set this variable globally on the host.
+    if (provider.env?.GOOGLE_APPLICATION_CREDENTIALS)
+      return "Set AGY_ADC_AUTH=true to use this profile's GOOGLE_APPLICATION_CREDENTIALS or remove the file setting for personal sign-in.";
+    return undefined;
+  }
   return "AGY_ADC_AUTH must be 'true' or 'false'. Antigravity ignores other values and uses this machine's Google sign-in.";
 }
 
@@ -34,7 +41,7 @@ export function observeAntigravityAuthentication(provider: ProviderInstanceConfi
   const unsupported = (message: string) => ({status: "unverified", reason: "unsupported", message} as const);
   if (usesApplicationDefaultCredentials(provider))
     return unsupported("Antigravity does not report which Google Cloud identity a session uses, so this profile cannot be tied to one account.");
-  const shared = "Antigravity shares one Google sign-in between all profiles on this machine and does not report which account a session uses.";
+  const shared = "Antigravity shares one Google sign-in between profiles of this operating-system user and does not report which account a session uses.";
   return unsupported(antigravityProcessEnvironment(provider).GOOGLE_APPLICATION_CREDENTIALS
     ? `${shared} GOOGLE_APPLICATION_CREDENTIALS is not used for sign-in unless AGY_ADC_AUTH is 'true'.` : shared);
 }
