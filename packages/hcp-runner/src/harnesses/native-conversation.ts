@@ -5,6 +5,7 @@ import type { HcpConversationRequestPayload, HcpConversationResultPayload } from
 import { hcpConversationResultPayloadSchema } from "@harness-control/protocol";
 import type { ProviderInstanceConfig } from "../config/index.js";
 import type { NativeConversation } from "../state/index.js";
+import {codexProcessEnvironment} from "./adapters/providers/codex-authentication.js";
 import { CodexRpc, CodexRpcRequestError } from "./adapters/providers/codex-rpc.js";
 import { HarnessAdapterError } from "./adapters/types.js";
 import {type ContentPublisher} from "./adapters/providers/content-projection.js";
@@ -73,8 +74,7 @@ export async function nativeConversationOperation(commandId: string, request: Hc
   conversation: NativeConversation, provider: ProviderInstanceConfig, save: (conversation: NativeConversation) => void,
   beginMutation?: () => void, publish?: ContentPublisher, ownedRpc?: CodexRpc, transportMode: "live" | "inspection" = "live"): Promise<HcpConversationResultPayload> {
   if (ownedRpc && transportMode === "live" && request.operation.kind !== "read") throw new HarnessAdapterError("native_history_read_only", "A live native owner can only lend its transport for history reads.");
-  const rpc = ownedRpc ?? new CodexRpc(provider.executable_path ?? "codex", conversation.cwd, {...process.env, ...provider.env,
-    ...(provider.home ? {CODEX_HOME: provider.home} : {})});
+  const rpc = ownedRpc ?? new CodexRpc(provider.executable_path ?? "codex", conversation.cwd, codexProcessEnvironment(provider));
   const deadline = new AbortController();
   const timer = setTimeout(() => {
     deadline.abort(new HarnessAdapterError("native_history_timeout", "Native conversation operation exceeded its deadline."));
