@@ -1,6 +1,6 @@
 # Binding work to one provider login
 
-An app can require that a session runs under one exact login on the employee's machine. The runner proves the login with the coding agent's own runtime, holds the session to it, and refuses the work when it cannot. No token, email, name or path crosses the wire, and the runner never copies or stores credentials.
+An app can require that a session runs under one exact login on the employee's machine. The runner proves the login with the coding agent's own runtime, holds the session to it, and refuses the work when it cannot. The binding contains no token, email, name or path. Keep local runner configuration private. API checks use credentials locally and contact the provider directly.
 
 This is separate from [account capacity](account-capacity.md). Usage account keys are for display and never authorize work.
 
@@ -41,30 +41,28 @@ A refused start is a nack with `not_applied: true`. A refused turn is `turn.fail
 | --- | --- |
 | Codex, ChatGPT login in a personal workspace | Supported on releases that report the account and workspace (0.166.0 or later). |
 | Codex, ChatGPT login in a business workspace | `isolation_unproved`. After a token refresh or a 401, a running Codex reloads the stored login when the workspace matches, without comparing the person. |
-| Codex, API key, agent identity, externally supplied ChatGPT tokens, Bedrock or another cloud | `unsupported`. Codex reports the kind of sign-in, but the runner has no proof for its account. |
-| Codex with `CODEX_ACCESS_TOKEN` or `CODEX_API_KEY` set | `conflicting_credentials`. The variable can override the profile's login. |
-| Codex, workload identity | `unsupported`. See [workload identity](#workload-identity). |
-| Claude, any sign-in | `unsupported`. The pinned Agent SDK (0.3.267) reports an email, an organization name and the kind of backend, but no stable account identifier. This includes API keys, Bedrock, Vertex, Foundry and workload identity. |
+| Codex, native personal access token | `subscription` when the process reports `personalAccessToken` and identifies the user and workspace. This also covers individual seats in a shared workspace. |
+| Codex, API key | `api_key` requires a separate home and `OPENAI_PROJECT` on the profile. The runner reads the active API key in memory from Codex. It checks model listing for the intended project and requires a project mismatch for a control project. The binding identifies the key within its project. |
+| Codex with `CODEX_ACCESS_TOKEN` or `CODEX_API_KEY` set | `conflicting_credentials`. Environment overrides are separate from a native personal access token login. |
+| Codex, workload identity | `workload_identity` for a verified ChatGPT workspace identity. API service account federation remains unsupported. |
+| Claude, direct Anthropic API | `api_key` requires `ANTHROPIC_API_KEY` on the instance, model listing permission, organization identification from Anthropic and confirmation of host-managed credentials by the running process. The subject represents the organization. |
+| Claude stored sign-in, cloud backends and other Codex sign-ins | Unsupported for protected use. A stored Claude login can change while a process runs. |
 | Antigravity, Google login or Google Cloud | `unsupported`. With agy 1.6.2 a fresh profile directory still saw the operating-system user's login. ACP did not report a stable session account. |
 | OpenCode, ACP | `unsupported`. The runner has no supported identity readback for them. |
 
-`method` reserves `api_key`, `cloud_provider` and `workload_identity`, but no agent produces them in this release. A consumer must not offer them as protected choices. All of these sign-ins keep working for sessions without `required_authentication`.
+Consumer applications must check the actual observation before offering a protected choice. The method alone cannot prove that an organization authorized a key or that a particular person owns a subscription. The runner does not currently produce `cloud_provider`.
 
 Two Codex instances must not share a home folder, an alias of it, or one `auth.json`. The runner compares locations and file identity; it does not open the file.
 
 ### Workload identity
 
-The following routes require separate verification. This records what a driver would need, from reading the vendors' published code; no workload login was tested.
-
-- **Codex, ChatGPT workspace: the viable candidate.** Codex 0.179.0 selects workload identity from `OPENAI_FEDERATION_RULE_ID` with a token file or a SPIFFE socket, and then ignores the stored login. It keeps the first account, user and membership for the life of the process and rejects a refresh that returns another, which is the isolation a business workspace login lacks. `account/read` can report the user and workspace. A driver must still separate this from other external tokens, which Codex reports the same way (`chatgptAuthTokens`), decide which environment settings belong to the instance, and be tested against a real federation rule.
-- **Codex, OpenAI API project: not provable yet.** Codex pins the service account and project internally, but its app-server reports only an API key.
-- **Claude: not provable yet.** The pinned Claude executable contains workload identity settings (`ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_SERVICE_ACCOUNT_ID`), but the Agent SDK does not report which account was used. Configured values are a request, not proof.
-
+- **Codex.** Configure `OPENAI_FEDERATION_RULE_ID` and the provider's token file or SPIFFE settings on the instance. Do not inherit these settings from the parent runner or combine them with `OPENAI_PROJECT`. The app-server must report external ChatGPT authentication and identify the user and workspace. Test with your actual federation rule before rollout.
+- **Claude.** Federation settings alone cannot establish the identity used by the running SDK. Use the verified direct API path only where authorized.
 - **Antigravity.** A separate `agy login --status` process cannot prove which identity a running ACP session uses. A credential path cannot establish that either. See [Google Cloud configuration](provider-setup.md#antigravity-sign-in).
 
 ## Limits
 
-- Each protected operation starts a short-lived Codex app-server and lets Codex look up its workspace, which takes time and needs a network connection.
+- Each protected Codex operation starts a short-lived app-server and lets Codex look up its workspace, which takes time and needs a network connection.
 - A change is noticed at the next probe. A login that changed and changed back between two probes keeps its generation, because the proved login is the same.
 - A profile that is removed and added again under the same ID gets a new generation only if the runner started once without it.
 - Once a runner has stored a binding, runners from before this feature refuse its state file. Without protected use, or opted-in snapshots, the file keeps its earlier shape.
