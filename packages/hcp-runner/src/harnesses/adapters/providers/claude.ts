@@ -38,6 +38,8 @@ import type { NativeTurnLimits } from "./native-turn-monitor.js";
 import { createClaudeTurn, type ClaudeQueryFactory } from "./claude-runtime.js";
 import {claudeConversation, openReplacementClaudeConversation, readClaudeOwnedHistory, type ClaudeSessionHelper} from "./claude-conversation.js";
 import {PersistentClaudeSession} from "./claude-session.js";
+import {observeClaudeAuthentication} from "./claude-authentication.js";
+import {query} from "@anthropic-ai/claude-agent-sdk";
 import {claudeModelCatalog} from "./claude-models.js";
 import type {HarnessModel} from "@harness-control/protocol";
 export type ClaudeHarnessAdapterOptions = {
@@ -49,6 +51,8 @@ export type ClaudeHarnessAdapterOptions = {
   queryFactory?: ClaudeQueryFactory;
   sessionHelper?: ClaudeSessionHelper;
   modelCatalog?: typeof claudeModelCatalog;
+  /** Test seam for the Claude API that identifies and serves protected API-key sessions. */
+  apiOrigin?: string;
 };
 export class ClaudeHarnessAdapter implements HarnessAdapter {
   #closed = false;
@@ -66,7 +70,8 @@ export class ClaudeHarnessAdapter implements HarnessAdapter {
   readonly nativeWork = true;
   readonly sessionSkills = true;
   readonly #persistent = new Map<string, PersistentClaudeSession>();
-  readonly #queryFactory: ClaudeQueryFactory | undefined;
+  readonly #queryFactory: ClaudeQueryFactory;
+  readonly #apiOrigin: string | undefined;
   readonly portableHistory = true;
   readonly liveHistoryRead = true;
   readonly instructionPlacements = ["append", "replace"] as const;
@@ -81,7 +86,8 @@ export class ClaudeHarnessAdapter implements HarnessAdapter {
   readonly #turns: NativeTurns;
   readonly #execute: ReturnType<typeof createClaudeTurn>;
   constructor(options: ClaudeHarnessAdapterOptions = {}) {
-    this.#queryFactory = options.queryFactory;
+    this.#queryFactory = options.queryFactory ?? query;
+    this.#apiOrigin = options.apiOrigin;
     this.#sessionHelper = options.sessionHelper;
     this.#modelCatalog = options.modelCatalog ?? claudeModelCatalog;
     this.#processSpawner = options.processSpawner ?? spawnProviderCliProcess;
@@ -91,7 +97,10 @@ export class ClaudeHarnessAdapter implements HarnessAdapter {
       "claude",
       options.turnLimits,
     );
-    this.#execute = createClaudeTurn(options.queryFactory);
+    this.#execute = createClaudeTurn(this.#queryFactory, this.#apiOrigin);
+  }
+  observeAuthentication(input: Parameters<NonNullable<HarnessAdapter["observeAuthentication"]>>[0]) {
+    return observeClaudeAuthentication(input.provider, input.signal, this.#queryFactory, this.#apiOrigin);
   }
   async probe(provider: ProviderInstanceConfig): Promise<ProviderDriverStatus> {
     const executable: string = provider.executable_path ?? "claude";
@@ -225,7 +234,7 @@ export class ClaudeHarnessAdapter implements HarnessAdapter {
       assertCliMcpAttachmentProxied(attachment, "Claude", "claude");
     if (input.payload.execution_profile === "interactive") {
       if (this.#persistent.has(input.payload.session_id)) throw new HarnessAdapterError("session_exists", "The interactive Claude session already has a native owner.");
-      const runtime = new PersistentClaudeSession(input, this.#queryFactory);
+      const runtime = new PersistentClaudeSession(input, this.#queryFactory, this.#apiOrigin);
       this.#persistent.set(input.payload.session_id, runtime);
       const native_policy_readback = input.payload.conversation_transition || input.payload.approval_reviewer === "native_auto" || input.payload.approval_options ? await runtime.confirmIdlePolicy()
         : input.payload.sandbox_options ? await runtime.confirmDirectories() : undefined;

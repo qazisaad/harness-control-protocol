@@ -31,6 +31,7 @@ import {detachClaudeMcp, initializeClaudeMcp} from "./claude-mcp-controls.js";
 import {claudeSandboxOptions, confirmClaudeSandbox} from "./claude-sandbox.js";
 import type {NativeTurnMonitor} from "./native-turn-monitor.js";
 import {NativeHistoryUnusableError, claudeSessionMissing} from "./native-history.js";
+import {claudeLaunchAuthentication, confirmClaudeCredentialSource, verifyClaudeExecution} from "./claude-authentication.js";
 
 type Root = {input: HarnessAdapterTurnInput; emit: (event: HarnessAdapterEvent) => void; monitor: NativeTurnMonitor; ids: Set<string>; admissions: Map<string, string>;
   interactions: NativeInteractions; lifetime: AbortController; context: HarnessContextUsage; nativeModel?: string; streamed: boolean; compacted: boolean;
@@ -81,7 +82,7 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
   readonly #allowsBypass: boolean;
   nativeCatalogReadback: {source: "native"; attachments: string[]} | undefined;
 
-  constructor(readonly start: HarnessAdapterStartInput, readonly factory: ClaudeQueryFactory = query) {
+  constructor(readonly start: HarnessAdapterStartInput, readonly factory: ClaudeQueryFactory = query, readonly apiOrigin?: string) {
     if (start.payload.policy_control_authority) hcpSessionStartPayloadSchema.parse(start.payload);
     this.#allowsBypass = start.payload.approval_policy === "full_access"
       || start.payload.policy_control_authority?.allowed_selections.some(selection => selection.approval_policy === "full_access") === true;
@@ -206,10 +207,15 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
   }
   /** Readback for settings bound when the native owner opens. */
   async #confirmOpenedSettings(): Promise<void> {
+    await this.#confirmAuthentication();
     await bounded(confirmClaudeSandbox(this.#stream!, this.start.payload));
     if (this.#directories.length) await bounded(confirmClaudeDirectories(this.#stream!, this.#directories));
     if (this.#selection?.options?.some(option => option.id === "contextWindow"))
       await bounded(confirmClaudeModel(this.#stream!, claudeNativeModel(this.#selection!)));
+  }
+  async #confirmAuthentication(): Promise<void> {
+    const required = this.start.payload.required_authentication;
+    if (required) await verifyClaudeExecution(this.#stream!, this.start.provider, required, this.apiOrigin);
   }
   respondApproval(response: Parameters<HarnessNativeInteractions["respondApproval"]>[0]): void {
     const root = [...this.#roots].find(root => root.interactions.owns(response.request_id));
@@ -330,6 +336,9 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
     }
     this.#permissionMode(mode);
     selectedEffort(selection, "claude");
+    // A retained process is proved again for every turn, not only when it starts.
+    if (this.#stream) try {await this.#confirmAuthentication(); signal.throwIfAborted();}
+    catch (failure) {this.#lose("runtime_error", failure); throw failure;}
     const booleans = claudeBooleanOptions(selection);
     let effectiveOptions: Awaited<ReturnType<ReturnType<typeof claudeEffortControl>>> | undefined;
     if (this.#selection && (JSON.stringify(selection) !== JSON.stringify(this.#selection) || mode !== this.#mode)) {
@@ -370,9 +379,10 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
         source: {type: "base64" as const, media_type: image.mime_type, data: image.data_base64}}))];
       if (!this.#stream) try {
         this.#open();
-        if (this.start.payload.sandbox_mode !== "danger_full_access" || this.#directories.length || selection.options?.some(option => option.id === "contextWindow")) {
+        if (this.start.payload.required_authentication || this.start.payload.sandbox_mode !== "danger_full_access" || this.#directories.length || selection.options?.some(option => option.id === "contextWindow")) {
           await bounded(this.#stream!.initializationResult());
           await this.#confirmOpenedSettings();
+          signal.throwIfAborted();
         }
         if (!this.#mcpReady) {
           await bounded(this.#stream!.initializationResult());
@@ -439,12 +449,13 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
     const effort = selectedEffort(this.#selection!, "claude") as Options["effort"];
     // The tool selection narrows the sandbox's contained builtins; session skills extend the result.
     const launchTools = {...claudeSandboxOptions(this.start.payload), ...claudeToolSelectionOptions(this.start.payload.tool_selection)};
+    const authentication = claudeLaunchAuthentication(this.start.provider, this.start.payload.required_authentication, this.apiOrigin);
     this.#stream = this.factory({prompt: this.#channel, options: {
       pathToClaudeCodeExecutable: this.start.provider.executable_path ?? "claude", cwd: this.start.payload.cwd,
       model: claudeNativeModel(this.#selection!), ...(effort ? {effort} : {}),
       ...(this.#outputSchema ? {outputFormat: {type: "json_schema" as const, schema: this.#outputSchema}} : {}),
-      env: {...process.env, ...this.start.provider.env, ...(this.start.provider.home ? {CLAUDE_CONFIG_DIR: this.start.provider.home} : {})},
-      systemPrompt: claudeSystemPrompt(this.start.payload.instructions), settingSources: [], settings: {disableAllHooks: true,
+      env: authentication.env,
+      systemPrompt: claudeSystemPrompt(this.start.payload.instructions), settingSources: [], settings: {disableAllHooks: true, ...authentication.settings,
         // Session-scoped permission directories; confirmed through settings readback before use.
         ...(this.#directories.length ? {permissions: {additionalDirectories: [...this.#directories]}} : {})},
       persistSession: true, ...(this.start.nativeConversation && !this.start.nativeConversation.fresh ? {resume: this.nativeId} : {sessionId: this.nativeId}),
@@ -523,6 +534,7 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
     // Fork restoration can announce display metadata before proving the runtime policy.
     if (z.object({type: z.literal("system"), subtype: z.literal("session_title_changed")}).safeParse(message).success) return;
     if (message.type === "system" && message.subtype === "init") {
+      confirmClaudeCredentialSource(message, this.start.payload.required_authentication);
       const init = z.object({cwd: z.string(), permissionMode: z.string(), mcp_servers: z.array(z.object({name: z.string(), status: z.string()})), plugins: z.array(z.unknown())}).parse(message);
       const expected = (this.#mcpReady ? Object.keys(this.#mcpConfigurations) : []).sort();
       if (await realpath(init.cwd) !== await realpath(this.start.payload.cwd) || init.permissionMode !== this.#permissionMode(this.#mode!)) throw error("policy_mismatch", "Claude did not confirm the requested workspace and permissions.");

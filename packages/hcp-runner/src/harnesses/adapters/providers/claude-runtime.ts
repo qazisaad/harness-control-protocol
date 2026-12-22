@@ -28,6 +28,7 @@ import {retainedContent, retainedFinalText, textChunks} from "./content-projecti
 import {measuredContext, unavailableContext} from "./native-context.js";
 import {claudeSandboxOptions, confirmClaudeSandbox} from "./claude-sandbox.js";
 import {NativeHistoryUnusableError, claudeSessionMissing} from "./native-history.js";
+import {claudeLaunchAuthentication, confirmClaudeCredentialSource, verifyClaudeExecution} from "./claude-authentication.js";
 
 export const claudeResultSchema = z.object({
   type: z.literal("result"),
@@ -63,6 +64,7 @@ export function claudeSystemPrompt(instructions: HarnessInstructions | undefined
 
 export function createClaudeTurn(
   queryFactory: ClaudeQueryFactory = query,
+  apiOrigin?: string,
 ): NativeTurn {
   return async (input, signal, emit, monitor) => {
     const resume = input.session.native_fresh ? undefined : input.session.native_thread_id;
@@ -103,6 +105,8 @@ export function createClaudeTurn(
       assertCliMcpAttachmentProxied(attachment, "Claude Code", "claude");
       mcpServers[attachment.name] = { type: "http", url: attachment.url };
     }
+    const required = input.startPayload.required_authentication;
+    const authentication = claudeLaunchAuthentication(input.provider, required, apiOrigin);
     let processHandle: NativeProcess | undefined;
     const abort = (): void => {
       if (processHandle) void processHandle.stop();
@@ -125,16 +129,10 @@ export function createClaudeTurn(
           ...(input.payload.output_schema
             ? { outputFormat: { type: "json_schema" as const, schema: input.payload.output_schema } }
             : {}),
-          env: {
-            ...globalThis.process.env,
-            ...input.provider.env,
-            ...(input.provider.home
-              ? { CLAUDE_CONFIG_DIR: input.provider.home }
-              : {}),
-          },
+          env: authentication.env,
           systemPrompt: claudeSystemPrompt(input.startPayload.instructions),
           settingSources: [],
-          settings: {disableAllHooks: true},
+          settings: {disableAllHooks: true, ...authentication.settings},
           persistSession: true,
           ...(resume ? {resume} : {sessionId: nativeId}),
           includePartialMessages: true,
@@ -168,6 +166,10 @@ export function createClaudeTurn(
         await stream.initializationResult();
         await confirmClaudeSandbox(stream, input.startPayload);
       }
+      if (required) {
+        await verifyClaudeExecution(stream, input.provider, required, apiOrigin);
+        signal.throwIfAborted();
+      }
       channel.offer(message);
       let result: z.infer<typeof claudeResultSchema> | undefined;
       let compacted = false;
@@ -195,6 +197,7 @@ export function createClaudeTurn(
           if (admission) input.confirmNativeExecution?.(admission, id);
         }
         if (message.type === "system" && message.subtype === "init") {
+          confirmClaudeCredentialSource(message, required);
           const confirmed = z.object({cwd: z.string(), permissionMode: z.string(),
             mcp_servers: z.array(z.object({name: z.string(), status: z.string()})), plugins: z.array(z.unknown())}).parse(message);
           if (await realpath(confirmed.cwd) !== await realpath(input.startPayload.cwd) || confirmed.permissionMode !== permissionMode)

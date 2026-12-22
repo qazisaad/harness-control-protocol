@@ -1,4 +1,5 @@
 import {HARNESS_CONTENT_MAX_BYTES} from "@harness-control/protocol";
+import {claudeProcessEnvironment} from "./claude-authentication.js";
 import {NativeProcess} from "./native-process.js";
 import {HarnessAdapterError} from "../types.js";
 import type {ProviderInstanceConfig} from "../../../config/index.js";
@@ -55,7 +56,7 @@ export async function claudeSessionHelper(provider: ProviderInstanceConfig, cwd:
     | {kind: "subagent_read"; sessionId: string; agentId: string}, signal?: AbortSignal): Promise<unknown> {
   signal?.throwIfAborted();
   const processHandle = new NativeProcess(process.execPath, ["--input-type=module", "-e", script], cwd,
-    {...process.env, ...provider.env, ...(provider.home ? {CLAUDE_CONFIG_DIR: provider.home} : {})});
+    claudeProcessEnvironment(provider));
   const chunks: Buffer[] = [];
   let size = 0, exceeded = false;
   processHandle.child.stderr.resume();

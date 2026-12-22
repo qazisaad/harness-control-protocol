@@ -1,6 +1,7 @@
 import {z} from "zod";
 import type {HarnessModel} from "@harness-control/protocol";
 import type {ProviderInstanceConfig} from "../../../config/index.js";
+import {claudeProcessEnvironment} from "./claude-authentication.js";
 import {NativeProcess} from "./native-process.js";
 import {HarnessAdapterError} from "../types.js";
 
@@ -78,7 +79,7 @@ finally {finish(); runtime.close();}
 /** Discover through a control request, with no user turn and no process-global account mutation. */
 export async function claudeModelCatalog(provider: ProviderInstanceConfig, cwd: string): Promise<HarnessModel[]> {
   const runtime = new NativeProcess(process.execPath, ["--input-type=module", "-e", script], cwd,
-    {...process.env, ...provider.env, ...(provider.home ? {CLAUDE_CONFIG_DIR: provider.home} : {})});
+    claudeProcessEnvironment(provider));
   const chunks: Buffer[] = [];
   let size = 0, timedOut = false, exceeded = false;
   runtime.child.stderr.resume();
