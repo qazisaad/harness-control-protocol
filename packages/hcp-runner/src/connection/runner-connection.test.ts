@@ -1380,3 +1380,35 @@ it("sleeps warm transport without reconnect churn and wakes once on demand", asy
   } finally {await connection.close(); await server.close(); await workspace.cleanup();}
   assert.equal(disposed, true);
 });
+
+it("a woken runner reports its last observed agents at once, then only what changed", async () => {
+  const workspace = await createWorkspace();
+  const server = await startServer(async (socket, messages) => {
+    await waitForMessage(messages, "host.hello");
+    socket.send(JSON.stringify(createHcpEnvelope("host.accepted", {protocol_version: HCP_VERSION, heartbeat_interval_seconds: 60})));
+  });
+  let update: (state: {generation: number; pending: boolean}) => void = () => undefined;
+  const config: RunnerConfig = {...createConfigBase(workspace.root), control_plane_url: server.url};
+  const sessions = new HarnessSessionManager(config);
+  const observed = await sessions.providerDriverStatuses();
+  const probes: ((statuses: typeof observed) => void)[] = [];
+  sessions.providerDriverStatuses = () => new Promise(resolve => {probes.push(resolve);});
+  const connection = new RunnerConnection({config, runnerVersion: "test", harnessSessions: sessions, idleMs: 50,
+    demandSource: {subscribe(onUpdate) {update = onUpdate; update({generation: 0, pending: false}); return () => undefined;}}});
+  const probe = async (count: number) => {while (probes.length < count) await new Promise(resolve => setTimeout(resolve, 5)); return probes[count - 1]!;};
+  const statusesOf = (message: {payload: unknown}) => (message.payload as {providers: {status: string}[]}).providers.map(provider => provider.status);
+  try {
+    await connection.connect();
+    (await probe(1))(observed);
+    const first = await waitForMessage(server.messages, "host.capabilities.updated");
+    await waitForMessageCountAndGet(server.messages, "host.hello", 1);
+    // Sleep, then wake: the second report arrives while the new probe is still unanswered.
+    await new Promise(resolve => setTimeout(resolve, 150));
+    update({generation: 1, pending: true});
+    const woken = await waitForMessageCountAndGet(server.messages, "host.capabilities.updated", 2);
+    assert.deepEqual(statusesOf(woken), statusesOf(first));
+    (await probe(2))(observed.map(status => ({...status, available: false, status: "unauthenticated" as const})));
+    const changed = await waitForMessageCountAndGet(server.messages, "host.capabilities.updated", 3);
+    assert.ok(statusesOf(changed).every(status => status === "unauthenticated"));
+  } finally {await connection.close(); await server.close(); await workspace.cleanup();}
+});

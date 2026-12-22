@@ -226,9 +226,9 @@ test("public policy persistence failure after fresh native status preserves the 
   const persist = f.state.persist.bind(f.state);
   try {
     await f.send("initial", "ordinary");
-    f.state.persist = () => {
+    f.state.persist = changes => {
       if (f.state.getNativeConversation("conversation")!.policy_controls?.at(-1)?.phase === "completed") throw new Error("Fixture confirmation persistence failure");
-      persist();
+      persist(changes);
     };
     await assert.rejects(f.manager.conversationOperation("uncommitted", {session_id: "session", operation: {kind: "policy", expected_revision: 0,
       selection: {approval_policy: "full_access", approval_reviewer: "user"}}}), {code: "native_policy_control_unknown"});

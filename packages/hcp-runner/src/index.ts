@@ -233,6 +233,7 @@ async function runControlPlaneCheck(args: string[]): Promise<number> {
 async function runMachine(configPath: string, connectionDir: string, home: string): Promise<number> {
   let connection: RunnerConnection | undefined;
   let stateOwnership: StateOwnership | undefined;
+  let stateStore: JsonRunnerStateStore | undefined;
   let harnessSessions: HarnessSessionManager | undefined;
   let stopping = false;
   let forceStop: (() => void) | undefined;
@@ -255,6 +256,7 @@ async function runMachine(configPath: string, connectionDir: string, home: strin
       }
       keepAwake.close();
       await open.close();
+      stateStore?.close();
     })().then(() => process.exit(0), (error: unknown) => {
       console.error(error instanceof Error ? error.message : String(error));
       process.exit(1);
@@ -267,7 +269,7 @@ async function runMachine(configPath: string, connectionDir: string, home: strin
     const statePath = config.state_path ?? defaultRunnerStatePath(config.runner_id);
     stateOwnership = acquireStateOwnership(statePath);
     const credential: RunnerCredential | undefined = await loadRunnerCredential(config);
-    const stateStore = new JsonRunnerStateStore(stateOwnership.path);
+    stateStore = new JsonRunnerStateStore(stateOwnership.path);
     harnessSessions = new HarnessSessionManager(config, {
       auditLogger: new JsonlAuditLogger(defaultAuditLogPath(home)),
       stateStore,
@@ -288,8 +290,12 @@ async function runMachine(configPath: string, connectionDir: string, home: strin
     consoleLogger.info(`Runner '${config.runner_id}' connected to ${config.control_plane_url}.`);
     return await new Promise<number>(() => undefined);
   } finally {
-    try { if (connection && !stopping) await connection.close(); }
-    finally {
+    try {
+      if (connection && !stopping) {
+        await connection.close();
+        stateStore?.close();
+      }
+    } finally {
       process.removeListener("SIGINT", stop);
       process.removeListener("SIGTERM", stop);
       stopKeepAwake?.();

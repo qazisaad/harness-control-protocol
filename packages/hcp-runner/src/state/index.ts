@@ -1,7 +1,6 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 
 import {
   HCP_PAYLOAD_MAX_ENCODED_BYTES,
@@ -35,6 +34,7 @@ import {nativePolicyControlReceiptSchema, nativePolicyControlReceiptsSchema, typ
 export {nativePolicyControlReceiptSchema, type NativePolicyControlReceipt} from "./native-policy-control.js";
 export {nativeWorkCustodySchema, type NativeWorkCustody} from "./native-work-custody.js";
 import {isDeepStrictEqual} from "node:util";
+import {JournaledStateFile, type RecordSection, type StateChange} from "./journal.js";
 import { persistedMcpReviewSchema, validateMcpTransition, type PersistedMcpReview } from "./mcp-review.js";
 
 const DEFAULT_RECEIPT_RETENTION_MS = 24 * 60 * 60 * 1000;
@@ -368,7 +368,14 @@ abstract class BaseRunnerStateStore implements RunnerStateStore {
     this.#pruneExpiredReceipts();
   }
 
-  abstract persist(): void;
+  /** Makes one atomic group of changes, already applied to `data`, durable before returning. */
+  abstract persist(changes: StateChange[]): void;
+
+  /** The change that makes the current record of `key`, or its absence, durable. */
+  #record(section: RecordSection, key: string): StateChange {
+    const value: unknown = this.data[section][key];
+    return value === undefined ? {op: "delete", section, key} : {op: "set", section, key, value};
+  }
 
   getNativeConversation(key: string): NativeConversation | undefined {
     const conversation = this.data.nativeConversations[key];
@@ -459,8 +466,8 @@ abstract class BaseRunnerStateStore implements RunnerStateStore {
     const previousEvents = this.data.events[sessionId];
     this.data.nativeWork[sessionId] = state;
     try {
-      if (event) this.#appendEvent(hcpHarnessEventPayloadSchema.parse(event) as HcpHarnessEventPayload);
-      this.persist();
+      this.persist([this.#record("nativeWork", sessionId),
+        ...(event ? [this.#appendEvent(hcpHarnessEventPayloadSchema.parse(event) as HcpHarnessEventPayload)] : [])]);
     } catch (error) {
       if (previous) this.data.nativeWork[sessionId] = previous; else delete this.data.nativeWork[sessionId];
       if (previousEvents) this.data.events[sessionId] = previousEvents; else delete this.data.events[sessionId];
@@ -474,7 +481,7 @@ abstract class BaseRunnerStateStore implements RunnerStateStore {
       || previous.root_executions?.length || previous.goals?.length || previous.forks?.length || previous.reconciliations?.length
       || Object.keys(previous.custody ?? {}).length) return;
     delete this.data.nativeWork[sessionId];
-    try {this.persist();} catch (error) {this.data.nativeWork[sessionId] = previous; throw error;}
+    try {this.persist([this.#record("nativeWork", sessionId)]);} catch (error) {this.data.nativeWork[sessionId] = previous; throw error;}
   }
 
   beginNativePolicyControl(key: string, input: NativePolicyControlReceipt): void {
@@ -500,7 +507,7 @@ abstract class BaseRunnerStateStore implements RunnerStateStore {
     const next = nativeConversationSchema.parse({...previous, policy_controls: [...(previous.policy_controls ?? []),
       {...receipt, execution_inventory_hash: inventoryHash}]});
     this.data.nativeConversations[key] = next;
-    try {this.persist();} catch (failure) {this.data.nativeConversations[key] = previous; throw failure;}
+    try {this.persist([this.#record("nativeConversations", key)]);} catch (failure) {this.data.nativeConversations[key] = previous; throw failure;}
   }
 
   completeNativePolicyControl(key: string, sessionId: string, commandId: string, input: HcpConversationResultPayload, event?: HcpHarnessEventPayload): void {
@@ -530,7 +537,10 @@ abstract class BaseRunnerStateStore implements RunnerStateStore {
       throw new Error("Native policy configuration events require the same physical owner's session.");
     const events = this.data.events[sessionId];
     this.data.nativeConversations[key] = nextConversation; this.data.nativeWork[sessionId] = nextWork;
-    try {if (event) this.#appendEvent(hcpHarnessEventPayloadSchema.parse(event) as HcpHarnessEventPayload); this.persist();}
+    try {
+      this.persist([this.#record("nativeConversations", key), this.#record("nativeWork", sessionId),
+        ...(event ? [this.#appendEvent(hcpHarnessEventPayloadSchema.parse(event) as HcpHarnessEventPayload)] : [])]);
+    }
     catch (failure) {
       this.data.nativeConversations[key] = previous; this.data.nativeWork[sessionId] = work;
       if (events) this.data.events[sessionId] = events; else delete this.data.events[sessionId];
@@ -602,7 +612,7 @@ abstract class BaseRunnerStateStore implements RunnerStateStore {
     if (!previous && Object.keys(this.data.nativeConversations).length >= 1024)
       throw new Error("Native conversation capacity exceeded; retire old runner conversations before starting another.");
     this.data.nativeConversations[key] = conversation;
-    try {this.persist();} catch (error) {
+    try {this.persist([this.#record("nativeConversations", key)]);} catch (error) {
       if (previous) this.data.nativeConversations[key] = previous; else delete this.data.nativeConversations[key];
       throw error;
     }
@@ -623,7 +633,7 @@ abstract class BaseRunnerStateStore implements RunnerStateStore {
     // intent supersedes it and any orphaned native conversation stays unreferenced.
     const next = nativeConversationSchema.parse({...previous, history_replacement: {...intent, phase: "pending"}});
     this.data.nativeConversations[key] = next;
-    try {this.persist();} catch (failure) {this.data.nativeConversations[key] = previous; throw failure;}
+    try {this.persist([this.#record("nativeConversations", key)]);} catch (failure) {this.data.nativeConversations[key] = previous; throw failure;}
   }
 
   completeNativeHistoryReplacement(key: string, completion: NativeHistoryReplacementCompletion, event: HcpHarnessEventPayload): void {
@@ -643,7 +653,7 @@ abstract class BaseRunnerStateStore implements RunnerStateStore {
       throw new Error("The replacement event must report exactly its durable replacement.");
     const previousEvents = this.data.events[published.session_id];
     this.data.nativeConversations[key] = next;
-    try {this.#appendEvent(published); this.persist();} catch (failure) {
+    try {this.persist([this.#record("nativeConversations", key), this.#appendEvent(published)]);} catch (failure) {
       this.data.nativeConversations[key] = previous;
       if (previousEvents) this.data.events[published.session_id] = previousEvents; else delete this.data.events[published.session_id];
       throw failure;
@@ -655,7 +665,7 @@ abstract class BaseRunnerStateStore implements RunnerStateStore {
     if (prior?.policy_controls?.some(receipt => receipt.phase === "pending"))
       throw new Error("An uncertain native policy dispatch cannot be erased by retirement.");
     delete this.data.nativeConversations[key];
-    try {this.persist();} catch (error) {if (prior) this.data.nativeConversations[key] = prior; throw error;}
+    try {this.persist([this.#record("nativeConversations", key)]);} catch (error) {if (prior) this.data.nativeConversations[key] = prior; throw error;}
   }
 
   nextEventSequence(sessionId: string): number {
@@ -665,14 +675,14 @@ abstract class BaseRunnerStateStore implements RunnerStateStore {
   appendEvent(event: HcpHarnessEventPayload): void {
     const previous = this.data.events[event.session_id];
     const exited = this.data.exitedSessions[event.session_id];
-    try {this.#appendEvent(event); this.persist();} catch (error) {
+    try {this.persist([this.#appendEvent(event)]);} catch (error) {
       if (previous) this.data.events[event.session_id] = previous; else delete this.data.events[event.session_id];
       if (exited) this.data.exitedSessions[event.session_id] = true; else delete this.data.exitedSessions[event.session_id];
       throw error;
     }
   }
 
-  #appendEvent(event: HcpHarnessEventPayload): void {
+  #appendEvent(event: HcpHarnessEventPayload): StateChange {
     const expectedSequence: number = this.nextEventSequence(event.session_id);
     if (event.sequence !== expectedSequence) {
       throw new Error(
@@ -684,6 +694,7 @@ abstract class BaseRunnerStateStore implements RunnerStateStore {
     this.#pruneEvents(event.session_id, events);
     this.data.events[event.session_id] = events;
     if (event.event_type === "session.exited") this.data.exitedSessions[event.session_id] = true;
+    return {op: "event", event, first: events[0]!.sequence};
   }
 
   getMcpReview(sessionId: string): PersistedMcpReview | undefined {
@@ -705,10 +716,9 @@ abstract class BaseRunnerStateStore implements RunnerStateStore {
     validateMcpTransition(previous, review, event);
     this.#persistMcpChange(sessionId, () => {
       this.data.mcpReviews[sessionId] = review;
-      if (event) {
-        hcpHarnessEventPayloadSchema.parse(event);
-        this.#appendEvent(structuredClone(event));
-      }
+      if (!event) return [];
+      hcpHarnessEventPayloadSchema.parse(event);
+      return [this.#appendEvent(structuredClone(event))];
     });
   }
 
@@ -716,20 +726,24 @@ abstract class BaseRunnerStateStore implements RunnerStateStore {
     const review = this.data.mcpReviews[sessionId];
     if (!review || review.request_id !== requestId) throw new Error("MCP continuation identity changed.");
     this.#persistMcpChange(sessionId, () => {
-      for (const event of events) {
+      const appended = events.map(event => {
         if (event.session_id !== sessionId) throw new Error("MCP cleanup event has another session binding.");
         hcpHarnessEventPayloadSchema.parse(event);
-        this.#appendEvent(structuredClone(event));
-      }
+        return this.#appendEvent(structuredClone(event));
+      });
       delete this.data.mcpReviews[sessionId];
+      return appended;
     });
   }
 
-  #persistMcpChange(sessionId: string, change: () => void): void {
+  #persistMcpChange(sessionId: string, change: () => StateChange[]): void {
     const review = this.data.mcpReviews[sessionId];
     const events = this.data.events[sessionId];
     const exited = this.data.exitedSessions[sessionId];
-    try {change(); this.persist();} catch (error: unknown) {
+    try {
+      const appended = change();
+      this.persist([this.#record("mcpReviews", sessionId), ...appended]);
+    } catch (error: unknown) {
       if (review) this.data.mcpReviews[sessionId] = review; else delete this.data.mcpReviews[sessionId];
       if (events) this.data.events[sessionId] = events; else delete this.data.events[sessionId];
       if (exited) this.data.exitedSessions[sessionId] = true; else delete this.data.exitedSessions[sessionId];
@@ -769,7 +783,7 @@ abstract class BaseRunnerStateStore implements RunnerStateStore {
 
   commitEvents(cursor: HostResumeCursor, source: "committed" | "resume"): void {
     if (source === "committed") this.#committedCursorConfirmed = true;
-    let pruned = false;
+    const trimmed: StateChange[] = [];
     for (const {session_id: sessionId, last_event_sequence: sequence} of cursor.sessions) {
       if (sequence <= (this.#committedThrough.get(sessionId) ?? 0)) continue;
       this.#committedThrough.set(sessionId, sequence);
@@ -777,9 +791,9 @@ abstract class BaseRunnerStateStore implements RunnerStateStore {
       if (!events) continue;
       const before = events.length;
       this.#pruneEvents(sessionId, events);
-      pruned ||= events.length !== before;
+      if (events.length !== before) trimmed.push({op: "trim", session_id: sessionId, first: events[0]!.sequence});
     }
-    if (pruned) this.persist();
+    if (trimmed.length) this.persist(trimmed);
   }
 
   /**
@@ -850,66 +864,44 @@ abstract class BaseRunnerStateStore implements RunnerStateStore {
   }
 
   getCommandReceipt(commandId: string): PersistedCommandReceipt | undefined {
-    if (this.#pruneExpiredReceipts()) {
-      this.persist();
-    }
+    this.#pruneExpiredReceipts();
     return this.data.commandReceipts[commandId];
   }
 
   setCommandReceipt(commandId: string, receipt: PersistedCommandReceipt): void {
     this.data.commandReceipts[commandId] = receipt;
     this.#pruneExpiredReceipts();
-    this.persist();
+    this.persist([this.#record("commandReceipts", commandId)]);
   }
 
   getLocalActionReceipt(requestId: string): PersistedLocalActionReceipt | undefined {
-    if (this.#pruneExpiredReceipts()) {
-      this.persist();
-    }
+    this.#pruneExpiredReceipts();
     return this.data.localActionReceipts[requestId];
   }
 
   setLocalActionReceipt(requestId: string, receipt: PersistedLocalActionReceipt): void {
     this.data.localActionReceipts[requestId] = receipt;
     this.#pruneExpiredReceipts();
-    this.persist();
+    this.persist([this.#record("localActionReceipts", requestId)]);
   }
 
   getProviderSetupReceipt(requestId: string): PersistedProviderSetupReceipt | undefined {
-    if (this.#pruneExpiredReceipts()) {
-      this.persist();
-    }
+    this.#pruneExpiredReceipts();
     return this.data.providerSetupReceipts[requestId];
   }
 
   setProviderSetupReceipt(requestId: string, receipt: PersistedProviderSetupReceipt): void {
     this.data.providerSetupReceipts[requestId] = receipt;
     this.#pruneExpiredReceipts();
-    this.persist();
+    this.persist([this.#record("providerSetupReceipts", requestId)]);
   }
 
-  #pruneExpiredReceipts(): boolean {
+  /** Expiry follows from each stored `settledAt`, so it is repeated on load instead of being stored. */
+  #pruneExpiredReceipts(): void {
     const cutoff: number = this.#now().getTime() - this.#receiptRetentionMs;
-    let changed = false;
-    for (const [commandId, receipt] of Object.entries(this.data.commandReceipts)) {
-      if (new Date(receipt.settledAt).getTime() < cutoff) {
-        delete this.data.commandReceipts[commandId];
-        changed = true;
-      }
-    }
-    for (const [requestId, receipt] of Object.entries(this.data.localActionReceipts)) {
-      if (new Date(receipt.settledAt).getTime() < cutoff) {
-        delete this.data.localActionReceipts[requestId];
-        changed = true;
-      }
-    }
-    for (const [requestId, receipt] of Object.entries(this.data.providerSetupReceipts)) {
-      if (new Date(receipt.settledAt).getTime() < cutoff) {
-        delete this.data.providerSetupReceipts[requestId];
-        changed = true;
-      }
-    }
-    return changed;
+    for (const receipts of [this.data.commandReceipts, this.data.localActionReceipts, this.data.providerSetupReceipts])
+      for (const [id, receipt] of Object.entries(receipts))
+        if (new Date(receipt.settledAt).getTime() < cutoff) delete receipts[id];
   }
 }
 
@@ -922,20 +914,24 @@ export class MemoryRunnerStateStore extends BaseRunnerStateStore {
 }
 
 export class JsonRunnerStateStore extends BaseRunnerStateStore {
-  readonly #path: string;
+  readonly #file: JournaledStateFile;
   readonly contentDirectory: string;
 
   constructor(path: string, options: RunnerStateStoreOptions = {}) {
-    super(readRunnerState(path), options);
-    this.#path = path;
+    const file = new JournaledStateFile(path);
+    const stored = file.read();
+    super(stored === undefined ? emptyRunnerState() : runnerStateDataSchema.parse(stored) as RunnerStateData, options);
+    this.#file = file;
     this.contentDirectory = `${path}.content`;
   }
 
-  persist(): void {
-    mkdirSync(dirname(this.#path), { recursive: true, mode: 0o700 });
-    const temporaryPath = `${this.#path}.${process.pid}.tmp`;
-    writeFileSync(temporaryPath, `${JSON.stringify(this.data, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-    renameSync(temporaryPath, this.#path);
+  persist(changes: StateChange[]): void {
+    this.#file.write(this.data, changes);
+  }
+
+  /** Leaves one plain state file behind for whichever runner version starts next. */
+  close(): void {
+    this.#file.close(this.data);
   }
 }
 
@@ -956,18 +952,4 @@ function emptyRunnerState(): RunnerStateData {
     nativeWork: {},
     exitedSessions: {},
   };
-}
-
-function readRunnerState(path: string): RunnerStateData {
-  let raw: string;
-  try {
-    raw = readFileSync(path, "utf8");
-  } catch (error: unknown) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-      return emptyRunnerState();
-    }
-    throw error;
-  }
-  const parsed: unknown = JSON.parse(raw);
-  return runnerStateDataSchema.parse(parsed) as RunnerStateData;
 }

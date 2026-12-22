@@ -4,6 +4,7 @@ import { AccountUsageReader } from "../accounts/index.js";
 import { WorkspaceManager } from "../workspaces/index.js";
 import { ProviderSetup, RemoteProviderSetup, defaultProviderInstallRoot, npmPackageInstaller, type ProviderPackageInstaller } from "../provider-setup/index.js";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 
 import {
   HCP_MESSAGE_MAX_ENCODED_BYTES,
@@ -34,7 +35,7 @@ import WebSocket from "ws";
 import type { RunnerConfig } from "../config/index.js";
 import { HarnessAdapterError } from "../harnesses/adapters.js";
 import { HarnessSessionError, isCommandNotApplied, HarnessSessionManager, type HarnessReplayResult } from "../harnesses/index.js";
-import { ProviderInstanceRegistry } from "../host/provider-registry.js";
+import { ProviderInstanceRegistry, type ProviderDriverStatus } from "../host/provider-registry.js";
 import { MachineHealthReporter, MachineHealthSampler } from "../host/machine-health.js";
 import { withWorkspaceGit } from "../workspaces/git.js";
 import { LocalActionDispatcher, type LocalActionDispatchOutcome } from "../local-actions/dispatcher.js";
@@ -131,6 +132,7 @@ export class RunnerConnection {
   readonly #reconnectInitialDelayMs: number;
   readonly #reconnectMaxDelayMs: number;
   readonly #accountUsage: AccountUsageReader;
+  #providerStatuses: ProviderDriverStatus[] | undefined;
   readonly #demandCredential: RunnerCredential | undefined;
   #demandSource: RunnerDemandSource | undefined;
   #stopDemand: (() => void) | undefined;
@@ -476,7 +478,11 @@ export class RunnerConnection {
     this.#lastActivity = Date.now();
     this.#onLog(`Control plane accepted ${envelope.payload.protocol_version}.`);
     const socket = this.#socket;
-    await this.#sendCapabilities();
+    // A process that kept running while its transport slept or dropped reports what it last observed,
+    // as it would on a connection that never closed. Probing every agent takes seconds, and the work
+    // that woke this runner waits for this message.
+    const known = this.#providerStatuses;
+    await this.#sendCapabilities(known);
     // Capability observation can outlast the connection; never start its timers after close or reconnect.
     if (this.#closing || !this.#accepted || socket !== this.#socket) return;
     this.#replayRequestedEvents(envelope.payload.resume);
@@ -487,6 +493,7 @@ export class RunnerConnection {
     if (this.#demandSource && !this.#idleTimer) this.#idleTimer = setInterval(() => this.#checkIdle(), Math.min(5000, this.#idleMs));
     await this.#harnessSessions.recoverMcpReviews(event => this.#sendEventIfConnected(event),
       (completion, sessionId, turnId) => this.#watchTurn(completion, sessionId, turnId));
+    if (known) await this.#refreshCapabilities(known);
   }
 
   #replayRequestedEvents(cursor: HcpHostAcceptedMessage["payload"]["resume"]): void {
@@ -775,9 +782,16 @@ export class RunnerConnection {
     this.#sendLocalActionRecord(record);
   }
 
-  async #sendCapabilities(): Promise<void> {
+  /** Reports an agent that was installed, updated, signed out or removed since `known` was observed. */
+  async #refreshCapabilities(known: ProviderDriverStatus[]): Promise<void> {
+    const observed = await this.#harnessSessions.providerDriverStatuses();
+    if (!isDeepStrictEqual(observed, known)) await this.#sendCapabilities(observed);
+  }
+
+  async #sendCapabilities(statuses?: ProviderDriverStatus[]): Promise<void> {
     const socket = this.#socket;
-    const registry = new ProviderInstanceRegistry(this.#config, await this.#harnessSessions.providerDriverStatuses());
+    this.#providerStatuses = statuses ?? await this.#harnessSessions.providerDriverStatuses();
+    const registry = new ProviderInstanceRegistry(this.#config, this.#providerStatuses);
     const snapshot = registry.snapshot();
     const payload: HcpHostCapabilitiesUpdatedPayload = { ...snapshot, workspaces: await withWorkspaceGit(snapshot.workspaces), workspace_management: this.#workspaces.snapshot(), provider_setup: this.#providerSetup.snapshot() };
     if (socket === this.#socket && this.#accepted) this.#send(createHcpEnvelope("host.capabilities.updated", payload));

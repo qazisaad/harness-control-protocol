@@ -59,4 +59,8 @@ The CLI uses an atomic JSON state store at:
 
 Set `state_path` in runner config to override that location. The file contains retained session events, command receipts, and local-action receipts. It does not contain provider credentials, product messages, workflow queues, or full terminal history.
 
+While the runner works, each change is appended as one line to `<state file>.journal` instead of rewriting the whole file, so an event costs the same no matter how much history is retained. A write is complete before the runner sends the event. The journal is folded into a new state file once it outgrows it, and when the runner stops cleanly. The state file names the journal that belongs to it, so a journal left by an earlier file is never applied, and a last line cut off by a crash is ignored. Copy or move both files together, and only while the runner is stopped.
+
+A runner older than this format refuses a state file whose journal is still open (`version: 2`) rather than losing receipts. Stop the newer runner cleanly before going back; it leaves a `version: 1` file that every release reads.
+
 If the state file is malformed, startup fails rather than silently discarding idempotency history. Applications embedding `HarnessSessionManager` can inject a `RunnerStateStore`; the default in-memory store is intended for tests and short-lived embedding only.
