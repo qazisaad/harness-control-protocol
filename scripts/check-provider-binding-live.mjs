@@ -5,7 +5,7 @@ import {mkdtemp, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {HarnessSessionManager} from "@harness-control/runner/harnesses";
-import {RunnerConfigSchema} from "@harness-control/runner/config";
+import {loadRunnerConfig, RunnerConfigSchema} from "@harness-control/runner/config";
 import {JsonRunnerStateStore} from "@harness-control/runner/state";
 
 const [driver, method, model] = process.argv.slice(2);
@@ -15,15 +15,21 @@ if (model) assert.equal(process.env.HCP_NATIVE_LIVE, "1", "Set HCP_NATIVE_LIVE=1
 const root = await mkdtemp(join(tmpdir(), "hcp-binding-"));
 try {
   const home = process.env.HCP_LIVE_PROFILE_HOME;
+  const configPath = process.env.HCP_LIVE_RUNNER_CONFIG;
+  const id = process.env.HCP_LIVE_PROFILE_ID ?? driver;
+  assert.ok(!configPath || !home, "Choose a runner config or a profile home");
+  const profiles = configPath ? (await loadRunnerConfig(configPath)).provider_instances.filter(p => p.driver_kind === driver)
+    : [{id, driver_kind: driver, ...(home ? {home} : {})}];
+  assert.ok(profiles.some(p => p.id === id), "Profile not found for this driver");
   const config = RunnerConfigSchema.parse({runner_id: "authentication-check", control_plane_url: "ws://localhost:8787",
-    workspaces: [{id: "workspace", path: root}], provider_instances: [{id: driver, driver_kind: driver, ...(home ? {home} : {})}]});
+    workspaces: [{id: "workspace", path: root}], provider_instances: profiles});
   const manager = new HarnessSessionManager(config, {stateStore: new JsonRunnerStateStore(join(root, "state.json"))});
   try {
     await manager.observeProviderAuthentications();
-    const auth = manager.latestProviderAuthentication(driver);
+    const auth = manager.latestProviderAuthentication(id);
     if (auth?.status !== "observed") throw new Error(auth?.reason ?? "No profile observation");
     assert.equal(auth.binding.method, method);
-    const start = {workspace_id: "workspace", provider_instance_id: driver, driver_kind: driver, cwd: root,
+    const start = {workspace_id: "workspace", provider_instance_id: id, driver_kind: driver, cwd: root,
       sandbox_mode: "workspace_write", approval_policy: "ask", continue_session: false, mcp_servers: [],
       model_selection: {model: model ?? "never-start"}, required_authentication: auth.binding};
     await assert.rejects(manager.startSession({...start, session_id: "stale",
