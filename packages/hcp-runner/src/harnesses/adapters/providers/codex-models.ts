@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { HarnessModel } from "@harness-control/protocol";
 import type { ProviderInstanceConfig } from "../../../config/index.js";
+import { codexProcessEnvironment } from "./codex-authentication.js";
 import { CodexRpc } from "./codex-rpc.js";
 
 const pageSchema = z.object({
@@ -27,11 +28,7 @@ export async function codexModels(
   timeoutMs: number,
 ): Promise<HarnessModel[]> {
   const signal = AbortSignal.timeout(timeoutMs);
-  const rpc = new CodexRpc(provider.executable_path ?? "codex", process.cwd(), {
-    ...process.env,
-    ...provider.env,
-    ...(provider.home ? { CODEX_HOME: provider.home } : {}),
-  });
+  const rpc = new CodexRpc(provider.executable_path ?? "codex", process.cwd(), codexProcessEnvironment(provider));
   try {
     await rpc.request("initialize", {
       clientInfo: { name: "hcp-runner", version: "0.0.0" },

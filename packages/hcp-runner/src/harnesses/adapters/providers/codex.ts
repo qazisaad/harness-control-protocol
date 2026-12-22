@@ -38,7 +38,7 @@ import {
 import type { NativeTurnLimits } from "./native-turn-monitor.js";
 import { runCodexTurn, runRetainedCodexTurn, initializeCodexConversation, materializeEmptyCodexConversation, openReplacementCodexConversation, type CodexRuntimeLease } from "./codex-runtime.js";
 import {CodexRpc} from "./codex-rpc.js";
-import {observeCodexAuthentication} from "./codex-authentication.js";
+import {codexProcessEnvironment, observeCodexAuthentication} from "./codex-authentication.js";
 import {describeProviderReleases, providerHasFeature, providerSupport} from "../../provider-releases.js";
 import {CodexOwnedWork} from "./codex-work.js";
 import {forkRetainedCodexWork, readRetainedCodexHistory, reconcileRetainedCodexWork} from "./codex-retained-history.js";
@@ -67,6 +67,8 @@ export type CodexHarnessAdapterOptions = {
   /** Liveness limits for native turns; production uses NATIVE_TURN_LIMITS. */
   turnLimits?: NativeTurnLimits;
   processKillGraceMs?: number;
+  /** Transport of the unbilled OpenAI check that proves an API project key. */
+  providerFetch?: typeof fetch;
 };
 export class CodexHarnessAdapter implements HarnessAdapter {
   #closed = false;
@@ -105,6 +107,7 @@ export class CodexHarnessAdapter implements HarnessAdapter {
   readonly #modelDiscoveryTimeoutMs: number;
   readonly #processKillGraceMs: number;
   readonly #turns: NativeTurns;
+  readonly #providerFetch: typeof fetch;
 
   constructor(options: CodexHarnessAdapterOptions = {}) {
     this.#processSpawner = options.processSpawner ?? spawnProviderCliProcess;
@@ -112,13 +115,14 @@ export class CodexHarnessAdapter implements HarnessAdapter {
     // Model discovery starts the native app-server and reads its entire catalog.
     this.#modelDiscoveryTimeoutMs = options.probeTimeoutMs ?? 30_000;
     this.#processKillGraceMs = options.processKillGraceMs ?? 1_000;
+    this.#providerFetch = options.providerFetch ?? fetch;
     this.#turns = new NativeTurns(
       "codex",
       options.turnLimits,
     );
   }
   observeAuthentication(input: Parameters<NonNullable<HarnessAdapter["observeAuthentication"]>>[0]) {
-    return observeCodexAuthentication(input.provider, input.peers, input.signal);
+    return observeCodexAuthentication(input.provider, input.peers, input.signal, this.#providerFetch);
   }
   async probe(provider: ProviderInstanceConfig): Promise<ProviderDriverStatus> {
     const executable: string = provider.executable_path ?? "codex";
@@ -264,7 +268,7 @@ export class CodexHarnessAdapter implements HarnessAdapter {
       if (!input.emitSessionEvent || !input.registerSessionInteractions)
         throw new HarnessAdapterError("native_session_owner_required", "Interactive Codex requires registered session observation and interaction owners.");
       const rpc = new CodexRpc(input.provider.executable_path ?? "codex", input.payload.cwd,
-        {...process.env, ...providerEnvironment(input.provider)});
+        codexProcessEnvironment(input.provider));
       const work = new CodexOwnedWork(rpc, input);
       const callbacks = new CodexWorkCallbacks(rpc, work, input);
       const lease: CodexRuntimeLease = {initialized: false, rpc, work, callbacks, goalMutationOrigins: providerHasFeature("codex", "codex_goal_mutation_origins", firstLine(version.stdout))};
@@ -376,7 +380,7 @@ export class CodexHarnessAdapter implements HarnessAdapter {
       throw new HarnessAdapterError("native_goal_owner_unavailable", "An inspection transport cannot mutate or restore a native goal owner.");
     input.signal.throwIfAborted();
     const cwd = await realpath(input.cwd);
-    const rpc = new CodexRpc(input.provider.executable_path ?? "codex", cwd, providerEnvironment(input.provider));
+    const rpc = new CodexRpc(input.provider.executable_path ?? "codex", cwd, codexProcessEnvironment(input.provider));
     const abort = () => {void rpc.process.stop();};
     input.signal.addEventListener("abort", abort, {once: true});
     try {

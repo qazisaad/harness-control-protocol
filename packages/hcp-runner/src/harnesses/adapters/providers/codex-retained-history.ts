@@ -1,5 +1,6 @@
 import {realpath} from "node:fs/promises";
 import {z} from "zod";
+import {codexProcessEnvironment} from "./codex-authentication.js";
 import {CodexRpc} from "./codex-rpc.js";
 import {HarnessAdapterError, type HarnessAdapter} from "../types.js";
 import {nativeConversationOperation, readCodexOwnedHistory, readThread} from "../../native-conversation.js";
@@ -59,7 +60,7 @@ async function withCodexCustody<T>(input: Pick<Input, "custody" | "work" | "prov
   signal.throwIfAborted();
   const cwd = await realpath(scope.cwd);
   const rpc = new CodexRpc(provider.executable_path ?? "codex", cwd,
-    {...process.env, ...provider.env, ...(provider.home ? {CODEX_HOME: provider.home} : {})});
+    codexProcessEnvironment(provider));
   const stop = () => {void rpc.process.stop();};
   signal.addEventListener("abort", stop, {once: true});
   const verify = async () => {

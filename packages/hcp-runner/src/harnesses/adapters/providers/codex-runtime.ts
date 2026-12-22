@@ -23,7 +23,7 @@ import type { NativeTurnMonitor } from "./native-turn-monitor.js";
 import { NativeHistoryUnusableError, codexRejectedHistory, historySeed, type OpenedNativeConversation } from "./native-history.js";
 import { codexMessageItems, readThread } from "../../native-conversation.js";
 import { CodexRpc, type RpcMessage, type RpcRequestHandler } from "./codex-rpc.js";
-import {verifyCodexExecution, watchCodexExecution} from "./codex-authentication.js";
+import {codexProcessEnvironment, verifyCodexExecution, verifyCodexRoute, watchCodexExecution} from "./codex-authentication.js";
 import { NativeMcpBridge } from "./native-mcp.js";
 import { recordMcpContinuation } from "./mcp-continuation.js";
 import { NativeInteractions } from "../../native-interactions.js";
@@ -153,11 +153,7 @@ async function executeCodexTurn(input: Parameters<NativeTurn>[0], signal: AbortS
   const rpc = lease?.rpc ?? new CodexRpc(
     input.provider.executable_path ?? "codex",
     input.startPayload.cwd,
-    {
-      ...process.env,
-      ...input.provider.env,
-      ...(input.provider.home ? { CODEX_HOME: input.provider.home } : {}),
-    },
+    codexProcessEnvironment(input.provider),
   );
   const abort = (): void => {
     if (goalOwner) {
@@ -634,17 +630,18 @@ export async function initializeCodexConversation(input: CodexConversationInitia
       capabilities: { experimentalApi: true },
     });
     rpc.notify("initialized");
-    if (required) watchCodexExecution(rpc, required);
+    if (required) watchCodexExecution(rpc, input.provider, required);
     if (lease) lease.initialized = true;
     }
     // A retained process is proved again for every turn, not only when it starts.
-    if (required) await verifyCodexExecution(rpc, required);
+    if (required) await verifyCodexExecution(rpc, input.provider, required);
     const configResult = z.object({ config: object }).parse(
       await rpc.request("config/read", {
         cwd: input.startPayload.cwd,
         includeLayers: false,
       }),
     );
+    if (required) verifyCodexRoute(configResult.config, required);
     const inherited = object.parse(configResult.config.mcp_servers ?? {});
     const inheritedPlugins = object.parse(configResult.config.plugins ?? {});
     const servers: Record<string, unknown> = {};
@@ -699,7 +696,7 @@ export async function initializeCodexConversation(input: CodexConversationInitia
       }),
     );
     if (required && started.modelProvider !== "openai")
-      throw new ProviderAuthenticationError("unverified", "This Codex conversation uses a model provider that does not send the verified ChatGPT login.");
+      throw new ProviderAuthenticationError("unverified", "This Codex conversation uses a model provider that does not send the verified login.");
     const expectedSandbox = {
       read_only: "readOnly",
       workspace_write: "workspaceWrite",
@@ -791,7 +788,7 @@ export async function openReplacementCodexConversation(input: Parameters<NativeT
   signal: AbortSignal): Promise<OpenedNativeConversation> {
   signal.throwIfAborted();
   const rpc = new CodexRpc(input.provider.executable_path ?? "codex", input.startPayload.cwd,
-    {...process.env, ...input.provider.env, ...(input.provider.home ? {CODEX_HOME: input.provider.home} : {})});
+    codexProcessEnvironment(input.provider));
   const stop = (): void => {void rpc.process.stop();};
   signal.addEventListener("abort", stop, {once: true});
   try {
