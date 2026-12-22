@@ -13,6 +13,7 @@ import type {ProviderInstanceConfig} from "../../../config/index.js";
 import type {ProviderDriverStatus} from "../../../host/provider-registry.js";
 import {
   HarnessAdapterError,
+  ProviderAuthenticationError,
   type HarnessAdapter,
   type HarnessAdapterCancelInput,
   type HarnessAdapterEvent,
@@ -39,6 +40,12 @@ import {
   initializeAcp,
   type AcpTurnTarget,
 } from "./acp.js";
+import {
+  antigravityProcessEnvironment,
+  antigravitySignInProblem,
+  observeAntigravityAuthentication,
+  usesApplicationDefaultCredentials,
+} from "./antigravity-authentication.js";
 import {nativeExecutionCapabilities, NativeTurns} from "./native-turn.js";
 import type {NativeTurnLimits, NativeTurnMonitor} from "./native-turn-monitor.js";
 import {
@@ -240,6 +247,10 @@ export class AntigravityHarnessAdapter implements HarnessAdapter {
     await Promise.all([...this.#sessions.keys()].map(sessionId => this.stopSession({sessionId})));
   }
 
+  async observeAuthentication(input: Parameters<NonNullable<HarnessAdapter["observeAuthentication"]>>[0]) {
+    return observeAntigravityAuthentication(input.provider);
+  }
+
   async probe(provider: ProviderInstanceConfig): Promise<ProviderDriverStatus> {
     const base = {provider_instance_id: provider.id, driver_kind: ANTIGRAVITY_DRIVER_KIND};
     const configuration = configurationProblem(provider);
@@ -259,7 +270,7 @@ export class AntigravityHarnessAdapter implements HarnessAdapter {
         : await this.#discoverModels(provider);
       if (modelsResult.kind === "unauthenticated") {
         return {...base, ...version, installed: true, available: false, status: "unauthenticated", authStatus: "unauthenticated",
-          loginCommand: ANTIGRAVITY_LOGIN_COMMAND, message: modelsResult.message, models: []};
+          ...signInGuidance(provider), models: []};
       }
       if (modelsResult.kind === "failed") {
         return {...base, ...version, installed: true, available: false, status: "unavailable", message: modelsResult.message, models: []};
@@ -277,7 +288,7 @@ export class AntigravityHarnessAdapter implements HarnessAdapter {
     } catch (error: unknown) {
       if (error instanceof AcpRequestError && error.code === "acp_auth_required") {
         return {...base, installed: true, available: false, status: "unauthenticated", authStatus: "unauthenticated",
-          loginCommand: ANTIGRAVITY_LOGIN_COMMAND, message: error.message, models: []};
+          ...signInGuidance(provider), models: []};
       }
       if (!(error instanceof HarnessAdapterError || error instanceof z.ZodError)) throw error;
       const installed = connection.process.child.pid !== undefined;
@@ -294,6 +305,8 @@ export class AntigravityHarnessAdapter implements HarnessAdapter {
     const payload = input.payload;
     const configuration = configurationProblem(input.provider);
     if (configuration) throw new HarnessAdapterError("antigravity_provider_configuration_invalid", configuration);
+    if (payload.required_authentication)
+      throw new ProviderAuthenticationError("unsupported", observeAntigravityAuthentication(input.provider).message);
     if (payload.execution_profile !== undefined && payload.execution_profile !== antigravityProfile.id)
       throw new HarnessAdapterError("execution_profile_unsupported", "Antigravity runs in the single 'isolated' profile.");
     if (payload.sandbox_mode !== "danger_full_access")
@@ -389,19 +402,19 @@ export class AntigravityHarnessAdapter implements HarnessAdapter {
 
   #connect(provider: ProviderInstanceConfig, subcommandArgs: readonly string[], cwd: string, deadlines: AcpDeadlines): AcpConnection {
     const {executable, args} = this.#resolveCommand(provider, subcommandArgs);
-    return createAcpConnection(executable, args, cwd, {...process.env, ...provider.env}, deadlines,
+    return createAcpConnection(executable, args, cwd, antigravityProcessEnvironment(provider), deadlines,
       (connection, sessionId) => [...this.#sessions.values()].find(session => session.connection === connection && session.nativeId === sessionId));
   }
 
   async #discoverModels(provider: ProviderInstanceConfig): Promise<
     | {kind: "ok"; models: HarnessModel[]}
-    | {kind: "unauthenticated"; message: string}
+    | {kind: "unauthenticated"}
     | {kind: "failed"; message: string}
   > {
     const {executable, args} = this.#resolveCommand(provider, ["models"]);
     try {
       const {stdout} = await execFileAsync(executable, [...args], {
-        env: {...process.env, ...provider.env},
+        env: antigravityProcessEnvironment(provider),
         timeout: this.#probeTimeoutMs,
         maxBuffer: 4 * 1024 * 1024,
       });
@@ -414,7 +427,7 @@ export class AntigravityHarnessAdapter implements HarnessAdapter {
       const stderr = error && typeof error === "object" && "stderr" in error && typeof error.stderr === "string" ? error.stderr.trim() : "";
       const detail = stderr || (error instanceof Error ? error.message : String(error));
       if (AUTH_ERROR_PATTERN.test(detail)) {
-        return {kind: "unauthenticated", message: "Antigravity requires sign-in. Run `agy acp --login`, then retry."};
+        return {kind: "unauthenticated"};
       }
       return {kind: "failed", message: `Antigravity model discovery failed: ${detail.slice(0, 500)}`};
     }
@@ -489,7 +502,14 @@ function defaultCommandResolver(provider: ProviderInstanceConfig, subcommandArgs
 function configurationProblem(provider: ProviderInstanceConfig): string | undefined {
   if (provider.launch_args.length > 0) return "Antigravity manages its own CLI flags; leave launch_args empty.";
   if (provider.home) return "Antigravity has no standard home setting; pass its configuration variables in env instead.";
-  return undefined;
+  return antigravitySignInProblem(provider);
+}
+
+/** `agy acp --login` changes this machine's Google sign-in, which a Google Cloud profile does not use. */
+function signInGuidance(provider: ProviderInstanceConfig): Pick<ProviderDriverStatus, "loginCommand" | "message"> {
+  return usesApplicationDefaultCredentials(provider)
+    ? {message: "Antigravity could not use this profile's Google Cloud credentials. Check GOOGLE_APPLICATION_CREDENTIALS and GOOGLE_CLOUD_PROJECT in its env, then retry."}
+    : {loginCommand: ANTIGRAVITY_LOGIN_COMMAND, message: `Antigravity requires sign-in. Run \`${ANTIGRAVITY_LOGIN_COMMAND}\`, then retry.`};
 }
 
 function baseModeForApprovalPolicy(policy: HcpSessionStartPayload["approval_policy"]): string {

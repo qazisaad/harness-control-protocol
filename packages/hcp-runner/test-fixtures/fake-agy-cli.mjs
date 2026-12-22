@@ -7,7 +7,15 @@ const env = process.env;
 const args = process.argv.slice(2);
 const record = frame => {if (env.FAKE_AGY_RECORD) appendFileSync(env.FAKE_AGY_RECORD, `${JSON.stringify(frame)}\n`);};
 
+// Like `agy`: a Google Cloud profile fails without its credentials instead of using the machine's Google sign-in.
+const signIn = env.AGY_ADC_AUTH === "true" ? env.GOOGLE_APPLICATION_CREDENTIALS : "machine-google-account";
+
 if (args[0] === "models") {
+  record({type: "models", signIn});
+  if (!signIn) {
+    process.stderr.write("Error: Please sign in to view available models. Launch the CLI without arguments to sign in.\n");
+    process.exit(1);
+  }
   if (env.FAKE_AGY_MODELS_AUTH === "1") {
     process.stderr.write("Error: authentication required; run agy acp --login\n");
     process.exit(1);
@@ -32,7 +40,7 @@ if (args[0] !== "acp") {
   process.exit(2);
 }
 
-record({type: "launch", args});
+record({type: "launch", args, signIn});
 const send = frame => process.stdout.write(`${JSON.stringify({jsonrpc: "2.0", ...frame})}\n`);
 const update = (sessionId, value) => send({method: "session/update", params: {sessionId, update: value}});
 const text = (sessionId, value, kind = "agent_message_chunk") => update(sessionId, {sessionUpdate: kind, content: {type: "text", text: value}});
