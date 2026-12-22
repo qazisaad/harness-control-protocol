@@ -100,14 +100,26 @@ export class ProviderAuthenticationAuthority {
     if (!adapter?.observeAuthentication)
       return {status: "unverified", reason: "unsupported", message: "This coding agent offers no supported way to prove which account a session uses."};
     const peers = this.options.config.provider_instances.filter(peer => peer.id !== provider.id && peer.enabled && peer.driver_kind === provider.driver_kind);
-    const signal = AbortSignal.any([this.#closed.signal, AbortSignal.timeout(this.#timeoutMs)]);
+    // An adapter can ignore cancellation. Bound admission independently and discard late evidence.
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(), this.#timeoutMs);
+    const signal = AbortSignal.any([this.#closed.signal, deadline.signal]);
+    let abort!: () => void;
+    const cancelled = new Promise<never>((_, reject) => {abort = () => reject(signal.reason);});
     try {
-      return await adapter.observeAuthentication({provider, peers, signal});
+      signal.throwIfAborted();
+      signal.addEventListener("abort", abort, {once: true});
+      const result = await Promise.race([adapter.observeAuthentication({provider, peers, signal}), cancelled]);
+      signal.throwIfAborted();
+      return result;
     } catch (error: unknown) {
       // Native transports fail with adapter errors, unexpected answers with Zod errors, and file checks with errno errors.
       const expected = signal.aborted || error instanceof HarnessAdapterError || error instanceof z.ZodError || error instanceof Error && "code" in error;
       if (!expected) throw error;
       return {status: "unverified", reason: "probe_failed", message: "The coding agent did not confirm its login. Check that it runs, then refresh."};
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", abort);
     }
   }
 

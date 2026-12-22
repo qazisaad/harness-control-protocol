@@ -426,8 +426,30 @@ test("an instance added again under a removed ID does not regain its generation"
   assert.notEqual(generation(await authority(probe, store).owner.observe("one")), before);
 });
 
-test("a probe that never answers times out as unverified", async () => {
+test("a native I/O failure reports an unverified login", async () => {
   const {owner} = authority(async function (this: void) {throw Object.assign(new Error("gone"), {code: "EIO"});}, undefined, undefined, 50);
   const observed = await owner.observe("one");
   assert.equal(observed.status === "unverified" && observed.reason, "probe_failed");
+});
+
+test("a hung adapter cannot admit work after the deadline or replace a newer observation", async () => {
+  let finish!: (value: ProviderSubjectObservation) => void;
+  const late = new Promise<ProviderSubjectObservation>(resolve => {finish = resolve;});
+  let calls = 0;
+  const {owner} = authority(async () => ++calls === 1 ? late : subject("b"), undefined, undefined, 25);
+  const expired = await owner.observe("one");
+  assert.equal(expired.status === "unverified" && expired.reason, "probe_failed");
+  const next = await owner.observe("one");
+  assert.equal(next.status, "observed");
+  finish(subject("a"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(owner.latest("one"), next);
+});
+
+test("closing the runner rejects a pending login even when the adapter ignores cancellation", async () => {
+  const {owner} = authority(() => new Promise(() => {}));
+  const pending = owner.observe("one");
+  owner.close();
+  const result = await pending;
+  assert.equal(result.status === "unverified" && result.reason, "probe_failed");
 });
