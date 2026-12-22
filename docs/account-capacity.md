@@ -38,6 +38,9 @@ reset time expires a window; it does not prove a fresh zero reading. Retrieval
 time, failure state and data expiry are retained. A threshold is a recommendation
 trigger, not automatic permission to spend.
 
+Account keys are display data. To require that work runs under one login, use
+[provider login binding](provider-authentication.md), which needs no usage opt-in.
+
 ### Provider support
 
 Codex uses `account/read` and `account/rateLimits/read` in a bounded app-server

@@ -43,6 +43,10 @@ The native Codex/Claude drivers replace the old completion-only CLI paths. Their
 
 ## Runner Compatibility
 
+### 0.13.0
+
+New optional fields `host.accepted.provider_authentication`, provider snapshot `authentication`, `harness.session.start.required_authentication` and `session.configured.provider_authentication` change the generated message schema, so `protocol_schema_sha256` changes. Control planes that pin the digest must update their pin and runner install command together with their runners. Snapshots carry the new field only after the control plane opts in. Strict older runners reject a start with the new requirement; they never run it without one. Once a runner stores a binding, earlier runners refuse its state file, so stop using protected sessions and keep that file before a rollback. See [provider login binding](provider-authentication.md).
+
 ### 0.12.0
 
 Use `setup <url> --connection <32 lowercase hex digits>` to run independent connections to one server. Use the same key for connect, service install, status and uninstall. Each gets a separate service, configuration, state and credential on the shared runtime. Unkeyed commands keep the existing installation. The runner ID ends in `.hcp-<key>` for keyed connections. The key is public routing metadata, never authorization. No wire schema changes.

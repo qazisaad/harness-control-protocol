@@ -107,3 +107,26 @@ test("concurrent disjoint requests share one process bound and shutdown releases
   assert.ok(results.every(result => result.providers[0]?.observation.status === "unavailable"));
   await assert.rejects(reader.read("closed", {}), /closed/);
 });
+
+test("usage read under a login that ended is neither kept nor returned", async () => {
+  let release: (() => void) | undefined, calls = 0;
+  const collector: AccountCollector = async context => {
+    calls++;
+    if (calls === 2) await new Promise<void>(resolve => {release = resolve;});
+    return normalizeCodexUsage(context, account, rawLimits);
+  };
+  const config = RunnerConfigSchema.parse({ runner_id: "host", control_plane_url: "ws://localhost:1", provider_instances: [{ id: "work", driver_kind: "codex", account_usage: {} }] });
+  const reader = new AccountUsageReader(config, { collectors: new Map([["codex", collector]]) });
+  const status = async (id: string) => (await reader.read(id, {})).providers[0]!.observation.status;
+  assert.equal(await status("first"), "available");
+  reader.invalidate("work");
+  const spanning = status("second");
+  while (!release) await new Promise(resolve => setImmediate(resolve));
+  reader.invalidate("work");
+  assert.equal(await status("third"), "available");
+  release();
+  assert.equal(await spanning, "unavailable");
+  assert.equal(await status("fourth"), "available");
+  assert.equal(calls, 3, "the late answer did not replace the current cache entry");
+  await reader.close();
+});

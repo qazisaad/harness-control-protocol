@@ -16,13 +16,14 @@ import type {
   HarnessModelSelection,
   HarnessInstructions,
 } from "@harness-control/protocol";
-import { HarnessAdapterError } from "../types.js";
+import { HarnessAdapterError, ProviderAuthenticationError } from "../types.js";
 import { adapterMcpServers } from "./shared.js";
 import { selectedEffort, type NativeTurn } from "./native-turn.js";
 import type { NativeTurnMonitor } from "./native-turn-monitor.js";
 import { NativeHistoryUnusableError, codexRejectedHistory, historySeed, type OpenedNativeConversation } from "./native-history.js";
 import { codexMessageItems, readThread } from "../../native-conversation.js";
 import { CodexRpc, type RpcMessage, type RpcRequestHandler } from "./codex-rpc.js";
+import {verifyCodexExecution, watchCodexExecution} from "./codex-authentication.js";
 import { NativeMcpBridge } from "./native-mcp.js";
 import { recordMcpContinuation } from "./mcp-continuation.js";
 import { NativeInteractions } from "../../native-interactions.js";
@@ -60,6 +61,7 @@ function codexServiceTier(selection: HarnessModelSelection): {serviceTier?: stri
 }
 const startedSchema = z.object({
   thread: idObject,
+  modelProvider: z.string().optional(),
   sandbox: z.object({
     type: z.string(),
     writableRoots: z.array(z.string()).optional(),
@@ -625,14 +627,18 @@ export async function materializeEmptyCodexConversation(rpc: Pick<CodexRpc, "req
 /** Start and turn admission share the same native policy, tool inventory and continuation checks. */
 export async function initializeCodexConversation(input: CodexConversationInitializationInput,
   selection: Parameters<NativeTurn>[0]["startPayload"]["model_selection"], rpc: CodexRpc, lease?: CodexRuntimeLease) {
+    const required = input.startPayload.required_authentication;
     if (!lease?.initialized) {
     await rpc.request("initialize", {
       clientInfo: { name: "hcp-runner", version: "0.0.0" },
       capabilities: { experimentalApi: true },
     });
     rpc.notify("initialized");
+    if (required) watchCodexExecution(rpc, required);
     if (lease) lease.initialized = true;
     }
+    // A retained process is proved again for every turn, not only when it starts.
+    if (required) await verifyCodexExecution(rpc, required);
     const configResult = z.object({ config: object }).parse(
       await rpc.request("config/read", {
         cwd: input.startPayload.cwd,
@@ -692,6 +698,8 @@ export async function initializeCodexConversation(input: CodexConversationInitia
         },
       }),
     );
+    if (required && started.modelProvider !== "openai")
+      throw new ProviderAuthenticationError("unverified", "This Codex conversation uses a model provider that does not send the verified ChatGPT login.");
     const expectedSandbox = {
       read_only: "readOnly",
       workspace_write: "workspaceWrite",

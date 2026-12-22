@@ -40,6 +40,9 @@ import { createHash, randomUUID } from "node:crypto";
 import {isDeepStrictEqual} from "node:util";
 import {z} from "zod";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import {PROVIDER_AUTHENTICATION_ERROR_CODES, sameProviderAuthentication, type ProviderAuthentication, type ProviderAuthenticationBinding} from "@harness-control/protocol";
+import {ProviderAuthenticationAuthority} from "./provider-authentication.js";
+import {ProviderAuthenticationError} from "./adapters/types.js";
 import {promptWithContext, validateConfigurationInheritance, validateInstructionPlacement} from "./adapters/providers/shared.js";
 
 import type {
@@ -124,6 +127,10 @@ export type HarnessSession = {
   detachedMcpNames?: Set<string>;
   mcpClientsByName?: Map<string, HarnessMcpClient>;
   nativeBindingHash?: string;
+  /** The turn whose login is being proved. Whoever clears it reports how the turn ended or lets it start. */
+  authenticatingTurnId?: string;
+  /** The login this session is bound to ended: nothing more may reach the provider while the session stops. */
+  authenticationRevoked?: true;
 };
 
 export type HarnessMcpClient = {
@@ -242,6 +249,8 @@ class RunningTurns extends Map<string, string> {
 
 /** The stop reason `close()` gives every session; turns it cancels report `runner_shutdown`. */
 const RUNNER_SHUTDOWN_REASON = "Runner shutdown";
+/** The stop reason of sessions whose bound login ended. */
+const AUTHENTICATION_CHANGED_REASON = "Provider login changed";
 
 export class HarnessSessionManager {
   #closed = false;
@@ -249,6 +258,7 @@ export class HarnessSessionManager {
   async close(): Promise<void> {
     if (this.#closing) return this.#closing;
     this.#closed = true;
+    this.#authentication.close();
     for (const startup of this.#startingSessions.values()) startup.cancelled = true;
     this.#closing = this.#serializeWorkspace(async () => {
       try {
@@ -289,6 +299,8 @@ export class HarnessSessionManager {
   readonly #turnIdsBySession = new Map<string, Set<string>>();
   readonly #startingSessions = new Map<string, { cancelled: boolean; firstTurnId?: string }>();
   readonly #worktrees: WorktreeManager;
+  readonly #authentication: ProviderAuthenticationAuthority;
+  readonly #authenticationListeners = new Set<(providerInstanceId: string) => void>();
 
   constructor(config: RunnerConfig, options: string | HarnessSessionManagerOptions = {}) {
     const resolvedOptions: HarnessSessionManagerOptions = typeof options === "string" ? { hostId: options } : options;
@@ -308,6 +320,8 @@ export class HarnessSessionManager {
       );
     this.#inheritedOpenSessions = new Set(this.#stateStore.openSessionIds());
     this.#adapterRegistry = resolvedOptions.adapterRegistry ?? createDefaultHarnessAdapterRegistry();
+    this.#authentication = new ProviderAuthenticationAuthority({config, adapters: this.#adapterRegistry, stateStore: this.#stateStore,
+      configurationHash: nativeProviderHash, onChanged: id => this.#retireChangedAuthentication(id)});
     this.#contentStore = resolvedOptions.contentStore ?? new BoundedHarnessContentStore(this.#stateStore.contentDirectory);
     this.#inputFiles = resolvedOptions.inputFileStore;
     this.#worktrees = new WorktreeManager(
@@ -969,6 +983,63 @@ export class HarnessSessionManager {
     return this.#adapterRegistry.probeProviders(this.#config.provider_instances);
   }
 
+  /** Fresh observations of every configured instance, by instance ID. */
+  async observeProviderAuthentications(): Promise<void> {
+    await Promise.all(this.#config.provider_instances.map(provider => this.#authentication.observe(provider.id)));
+  }
+
+  /** The last observation of an instance, for display. Work is admitted only from fresh evidence. */
+  latestProviderAuthentication(providerInstanceId: string): ProviderAuthentication | undefined {
+    return this.#authentication.latest(providerInstanceId);
+  }
+
+  /** Calls `listener` when an instance's login generation ends. */
+  subscribeAuthenticationChanges(listener: (providerInstanceId: string) => void): () => void {
+    this.#authenticationListeners.add(listener);
+    return () => {this.#authenticationListeners.delete(listener);};
+  }
+
+  /** Fences every session of the ended login at once, then stops them. Sessions of other logins continue. */
+  #retireChangedAuthentication(providerInstanceId: string): void {
+    for (const [sessionId, session] of this.#sessions) {
+      const binding = session.startPayload.required_authentication;
+      if (binding?.provider_instance_id !== providerInstanceId || session.authenticationRevoked) continue;
+      session.authenticationRevoked = true;
+      this.#mcpReviews.get(sessionId)?.interrupt();
+      // Cancel at once: stopping waits for the workspace queue, which another session's start may be holding.
+      const turnId = this.#runningTurns.get(sessionId);
+      const cancelled = turnId && turnId !== session.authenticatingTurnId ? this.cancelTurn(sessionId, turnId) : Promise.resolve([]);
+      cancelled.then(() => this.stopSession(sessionId, AUTHENTICATION_CHANGED_REASON)).catch((error: unknown) => {
+        // A failed stop keeps the session and its fence: the outcome of its work is still unknown.
+        if (this.#sessions.get(sessionId) === session) this.#event(sessionId, undefined, "runtime.error", {
+          message: `The login changed, but the session did not confirm that it stopped: ${error instanceof Error ? error.message : "unknown failure"}`});
+      });
+    }
+    for (const listener of this.#authenticationListeners) listener(providerInstanceId);
+  }
+
+  #assertAuthenticationNotRevoked(session: HarnessSession | undefined): void {
+    if (session?.authenticationRevoked)
+      throw new ProviderAuthenticationError("binding_changed", "The login this session is bound to changed. Start a new session with the current login.");
+  }
+
+  /** The login a session or its retained history is bound to; undefined for unprotected use. */
+  #boundAuthentication(sessionId: string): ProviderAuthenticationBinding | undefined {
+    const session = this.#sessions.get(sessionId);
+    if (session) return session.startPayload.required_authentication;
+    return this.#stateStore.nativeConversationForSession(sessionId)?.conversation.provider_authentication
+      ?? this.#stateStore.nativeWorkState(sessionId)?.scope.provider_authentication;
+  }
+
+  async #requireStartAuthentication(payload: HcpSessionStartPayload): Promise<void> {
+    const binding = payload.required_authentication;
+    if (!binding) return;
+    this.#requireProvider(payload.provider_instance_id, payload.driver_kind);
+    if (binding.provider_instance_id !== payload.provider_instance_id)
+      throw new ProviderAuthenticationError("binding_changed", "The required login belongs to another provider instance.");
+    await this.#authentication.require(binding);
+  }
+
   localCapabilityEngine(): LocalCapabilityEngine {
     return this.#localCapabilityEngine;
   }
@@ -1032,6 +1103,11 @@ export class HarnessSessionManager {
 
   conversationOperation(commandId: string, request: HcpConversationRequestPayload): Promise<HcpConversationResultPayload> {
     return this.#serializeWorkspace<HcpConversationResultPayload>(async () => {
+      if (reachesProvider(request.operation)) {
+        const binding = this.#boundAuthentication(request.session_id);
+        if (binding) await this.#authentication.require(binding);
+        this.#assertAuthenticationNotRevoked(this.#sessions.get(request.session_id));
+      }
       if (request.operation.kind === "policy") return this.#nativePolicyOperation(commandId, request as HcpConversationRequestPayload & {operation: Extract<HcpConversationRequestPayload["operation"], {kind: "policy"}>});
       if (request.operation.kind === "input_file") {
         const session = this.#sessions.get(request.session_id);
@@ -1215,6 +1291,7 @@ export class HarnessSessionManager {
       );
     }
 
+    this.#assertAuthenticationNotRevoked(session);
     if (session.workspaceId !== payload.attribution.workspace_id) {
       throw new LocalCapabilityPolicyError(
         "local_capability_workspace_mismatch",
@@ -1314,6 +1391,7 @@ export class HarnessSessionManager {
     }
     let preflight: WorkspacePreflightCompleted;
     try {
+      await this.#requireStartAuthentication(payload);
       preflight = await this.#workspacePreflight(payload);
     } catch (error: unknown) {
       throw notApplied(error);
@@ -1383,6 +1461,7 @@ export class HarnessSessionManager {
       this.#event(payload.session_id, undefined, "session.configured", {
         ...(session.adapterSession.native_policy_readback ? {native_policy_readback: session.adapterSession.native_policy_readback} : {}),
         ...(session.adapterSession.native_mcp_catalog_readback ? {native_mcp_catalog_readback: session.adapterSession.native_mcp_catalog_readback} : {}),
+        ...(payload.required_authentication ? {provider_authentication: payload.required_authentication} : {}),
         execution_profile: payload.execution_profile ?? "isolated",
         ...(configuredAdapter.emptyConversation || configuredAdapter.executionProfiles?.find(profile => profile.id === (payload.execution_profile ?? "isolated"))?.empty_conversation
           ? {native_conversation_ready: true, ...(session.adapterSession.native_thread_id ? {native_reference:
@@ -1527,6 +1606,9 @@ export class HarnessSessionManager {
     await adapter.validateStart({ payload, provider });
     if (payload.continuation_group_key && [...this.#sessions.values()].some(session => session.startPayload.continuation_group_key === payload.continuation_group_key))
       throw new HarnessAdapterError("native_conversation_busy", "This native conversation already has an active session.");
+    const retainedBinding = payload.continue_session ? this.#stateStore.getNativeConversation(payload.continuation_group_key!) : undefined;
+    if (retainedBinding && !sameOptionalAuthentication(retainedBinding.provider_authentication, payload.required_authentication))
+      throw new ProviderAuthenticationError("binding_changed", "A conversation keeps the login it was started with. Start a new conversation.");
     if (payload.skills && !adapter.sessionSkills)
       throw new HarnessAdapterError("session_skills_unsupported", "This harness cannot install session skills.");
     // Everything above only validates; from here on a failure has session resources to release.
@@ -1681,6 +1763,7 @@ export class HarnessSessionManager {
         this.#stateStore.saveNativeWorkState(payload.session_id, {...existing, scope: {provider_instance_id: provider.id, provider_binding_hash: eventProviderHash,
           workspace_id: payload.workspace_id, cwd: payload.cwd, execution_binding_hash: nativeBindingHash(payload, provider, mcpAttachments.toolsets),
           ...(payload.execution_profile ? {execution_profile: payload.execution_profile} : {}),
+          ...(payload.required_authentication ? {provider_authentication: payload.required_authentication} : {}),
           ...(payload.continuation_group_key ? {conversation_key: payload.continuation_group_key} : {})},
           items: existing?.items ?? {}, retired: existing?.retired ?? {}});
       }
@@ -1758,7 +1841,8 @@ export class HarnessSessionManager {
             configuration_authority_hash: nativeConfigurationAuthorityHash(payload, provider, configuredInheritance),
             binding_hash: nativeBindingHash(payload, provider, mcpAttachments.toolsets), updated_at: new Date().toISOString(),
             approval_policy: payload.approval_policy, ...(payload.approval_options ? {approval_options: structuredClone(payload.approval_options)} : {}), ...(payload.approval_reviewer ? {approval_reviewer: payload.approval_reviewer} : {}), last_session_id: payload.session_id, provider_instance_id: provider.id,
-            workspace_id: payload.workspace_id, cwd: payload.cwd, provider_binding_hash: eventProviderHash};
+            workspace_id: payload.workspace_id, cwd: payload.cwd, provider_binding_hash: eventProviderHash,
+            ...(payload.required_authentication ? {provider_authentication: payload.required_authentication} : {})};
           this.#stateStore.saveNativeConversation(payload.continuation_group_key, binding);
           const persisted = this.#stateStore.getNativeConversation(payload.continuation_group_key);
           if (persisted?.native_thread_id !== binding.native_thread_id || persisted.binding_hash !== binding.binding_hash ||
@@ -1885,6 +1969,7 @@ export class HarnessSessionManager {
     if (!session) {
       throw new HarnessSessionError("session_not_found", `Session '${payload.session_id}' is not active.`);
     }
+    this.#assertAuthenticationNotRevoked(session);
     if (session.mcpDetachState) throw new HarnessAdapterError("native_mcp_detach_unknown", "New prompts require confirmed MCP configuration and cleanup.");
     if (session.policyControlState) throw new HarnessAdapterError("native_policy_control_unknown", "New prompts require confirmed native policy configuration.");
     if (session.startPayload.continuation_group_key && this.#stateStore.getNativeConversation(session.startPayload.continuation_group_key)?.policy_controls?.some(receipt => receipt.phase === "pending"))
@@ -1914,6 +1999,7 @@ export class HarnessSessionManager {
   async respondToMcpReview(response: HcpApprovalResponsePayload, onEvent: (event: HcpHarnessEventPayload) => void): Promise<
     {kind: "live"} | {kind: "resumed"; completion: Promise<HcpHarnessEventPayload[]>}
   > {
+    this.#assertAuthenticationNotRevoked(this.#sessions.get(response.session_id));
     const native = [this.#nativeInteractions.get(response.session_id), this.#sessionInteractions.get(response.session_id)].find(owner => owner?.owns(response.request_id));
     if (native?.owns(response.request_id)) {native.respondApproval(response); return {kind: "live"};}
     const retainedOwner = this.#stateStore.getMcpReview(response.session_id);
@@ -1933,6 +2019,7 @@ export class HarnessSessionManager {
   async respondToMcpInput(response: HcpInputResponsePayload, onEvent: (event: HcpHarnessEventPayload) => void): Promise<
     {kind: "live"} | {kind: "resumed"; completion: Promise<HcpHarnessEventPayload[]>}
   > {
+    this.#assertAuthenticationNotRevoked(this.#sessions.get(response.session_id));
     const native = [this.#nativeInteractions.get(response.session_id), this.#sessionInteractions.get(response.session_id)].find(owner => owner?.owns(response.request_id));
     if (native?.owns(response.request_id)) {native.respondInput(response); return {kind: "live"};}
     if (response.request_scope === "session") throw new HarnessAdapterError("native_input_unavailable", "No live native session input owner exists; callbacks cannot be replayed.");
@@ -1960,6 +2047,7 @@ export class HarnessSessionManager {
     if (this.#mcpResumes.has(sessionId)) throw new HarnessAdapterError("mcp_resume_pending", "The MCP operation is already resuming.");
     this.#mcpResumes.add(sessionId);
     try {
+      await this.#requireStartAuthentication(retained.start);
       const {session, activateEvents} = await this.#prepareSession(retained.start);
       let decided: PersistedMcpReview;
       try {decided = decide();} catch (error: unknown) {
@@ -2118,6 +2206,23 @@ export class HarnessSessionManager {
     this.#runningTurns.set(payload.session_id, payload.turn_id);
     try {
     await Promise.resolve();
+    const binding = session.startPayload.required_authentication;
+    if (binding) {
+      session.authenticatingTurnId = payload.turn_id;
+      const refusal = await this.#authentication.require(binding).then(() => undefined, (error: unknown) => {
+        if (error instanceof ProviderAuthenticationError) return error;
+        throw error;
+      });
+      // A stop during the proof already reported this turn.
+      if (session.authenticatingTurnId !== payload.turn_id) return [];
+      delete session.authenticatingTurnId;
+      if (refusal) {
+        // Recorded here, so it always precedes the exit of a session that this same observation retires.
+        const failed = this.recordTurnFailure(payload.session_id, payload.turn_id, refusal);
+        if (!onEvent) return [failed];
+        onEvent(failed); return [];
+      }
+    }
     let nativeInput = payload.input;
     let contextInput: {source: "app"; delivery: "prompt_context"; message_count: number; byte_length: number; context_hash: string} | undefined;
     if (payload.context) {
@@ -2378,6 +2483,7 @@ export class HarnessSessionManager {
           ...(session.startPayload.approval_reviewer ? {approval_reviewer: session.startPayload.approval_reviewer} : {}),
           last_session_id: session.sessionId, provider_instance_id: session.providerInstanceId, workspace_id: session.workspaceId, cwd: session.cwd,
           provider_binding_hash: nativeProviderHash(this.#requireProvider(session.providerInstanceId, session.driverKind)),
+          ...(session.startPayload.required_authentication ? {provider_authentication: session.startPayload.required_authentication} : {}),
         });
       }} : {}),
       // Opaque public references would need projection inside the durable replacement proof.
@@ -2501,6 +2607,13 @@ export class HarnessSessionManager {
       events.push(this.#event(sessionId, first.turn_id, "turn.cancelled", {
         status: "cancelled", final_output: {exit_reason: exitReason},
       }));
+    }
+    if (session.authenticatingTurnId) {
+      const turnId = session.authenticatingTurnId;
+      delete session.authenticatingTurnId;
+      events.push(session.authenticationRevoked
+        ? this.recordTurnFailure(sessionId, turnId, new ProviderAuthenticationError("binding_changed", "The login this session is bound to changed."))
+        : this.#event(sessionId, turnId, "turn.cancelled", {status: "cancelled", final_output: {exit_reason: exitReason}}));
     }
     session.nativeWorkOwnerAvailable = false;
     session.nativeWorkCancellation?.abort();
@@ -2903,6 +3016,10 @@ export class HarnessSessionManager {
       throw new HarnessAdapterError("native_history_replacement_owned", "Native conversation replacement is owned by the runner.");
     if (eventType === "native.work.retired" && !nativeWorkState)
       throw new HarnessAdapterError("native_work_retirement_owned", "Native work retirement is owned by the runner.");
+    // Whichever path ends the turn, nobody asked for this cancellation.
+    if (eventType === "turn.cancelled" && this.#sessions.get(sessionId)?.authenticationRevoked)
+      data = {...data, final_output: {...(data.final_output as Record<string, unknown> | undefined),
+        exit_reason: PROVIDER_AUTHENTICATION_ERROR_CODES.binding_changed}};
     const sequence: number = this.#stateStore.nextEventSequence(sessionId);
     const payload: HcpHarnessEventPayload = {
       session_id: sessionId,
@@ -3123,6 +3240,19 @@ async function cleanupAdapterSessionStartFailure(
   if (cleanupErrors.length > 0) {
     const originalMessage: string = originalError instanceof Error ? originalError.message : "Adapter session start failed.";
     throw new HarnessSessionError("adapter_start_cleanup_failed", `${originalMessage}; cleanup failed: ${cleanupErrors.join("; ")}`);
+  }
+}
+
+function sameOptionalAuthentication(left: ProviderAuthenticationBinding | undefined, right: ProviderAuthenticationBinding | undefined): boolean {
+  return left === undefined || right === undefined ? left === right : sameProviderAuthentication(left, right);
+}
+
+/** Cancelling, retiring and reading what the runner already holds stay possible after a login change. */
+function reachesProvider(operation: HcpConversationRequestPayload["operation"]): boolean {
+  switch (operation.kind) {
+    case "content": case "input_file": case "retire": return false;
+    case "work": return operation.action === "history" || operation.action === "fork" || operation.action === "reconcile";
+    default: return true;
   }
 }
 

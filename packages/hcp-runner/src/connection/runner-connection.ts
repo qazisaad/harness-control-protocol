@@ -10,6 +10,7 @@ import {
   HCP_MESSAGE_MAX_ENCODED_BYTES,
   HCP_VERSION,
   HCP_COMMITTED_EVENT_CURSOR_CAPABILITY,
+  HCP_PROVIDER_AUTHENTICATION_CAPABILITY,
   createHcpEnvelope,
   parseHcpEnvelope,
   parseJsonHcpMessage,
@@ -159,6 +160,10 @@ export class RunnerConnection {
   readonly #localActionMismatchRecords = new Map<string, SettledLocalActionRecord>();
   readonly #lastSentEvent = new Map<string, number>();
   #unsubscribeEvents: (() => void) | undefined;
+  #unsubscribeAuthentication: (() => void) | undefined;
+  /** The host asked for login observations on this connection. */
+  #publishAuthentication = false;
+  #capabilityObservations = 0;
 
   constructor(options: RunnerConnectionOptions) {
     this.#config = options.config;
@@ -202,6 +207,14 @@ export class RunnerConnection {
       if (event.event_type === "turn.failed") this.#sendHeartbeat(true);
     },
       error => this.#onLog(error instanceof Error ? error.message : "Session event publication failed."));
+    this.#unsubscribeAuthentication ??= this.#harnessSessions.subscribeAuthenticationChanges(providerInstanceId => {
+      this.#accountUsage.invalidate(providerInstanceId);
+      // A capability read in progress publishes this change itself.
+      if (!this.#accepted || !this.#publishAuthentication || !this.#providerStatuses || this.#capabilityObservations) return;
+      // The observation is recorded after its listeners run.
+      setImmediate(() => {this.#publishCapabilities().catch((error: unknown) =>
+        this.#onLog(error instanceof Error ? error.message : "Could not publish the provider login change."));});
+    });
     this.#subscribeDemand();
     await this.#openSocket();
   }
@@ -268,6 +281,7 @@ export class RunnerConnection {
     if (this.#idleTimer) clearInterval(this.#idleTimer); this.#idleTimer = undefined;
     this.#accepted = false;
     this.#unsubscribeEvents?.(); this.#unsubscribeEvents = undefined;
+    this.#unsubscribeAuthentication?.(); this.#unsubscribeAuthentication = undefined;
     try {
       await this.#accountUsage.close();
       await this.#harnessSessions.close();
@@ -312,6 +326,7 @@ export class RunnerConnection {
         "session_snapshots",
         "machine_health",
         HCP_COMMITTED_EVENT_CURSOR_CAPABILITY,
+        HCP_PROVIDER_AUTHENTICATION_CAPABILITY,
       ],
       ...(retainedEvents ? { retained_events: retainedEvents } : {}),
     };
@@ -482,7 +497,9 @@ export class RunnerConnection {
     // as it would on a connection that never closed. Probing every agent takes seconds, and the work
     // that woke this runner waits for this message.
     const known = this.#providerStatuses;
-    await this.#sendCapabilities(known);
+    this.#publishAuthentication = envelope.payload.provider_authentication === true;
+    if (known) await this.#publishCapabilities();
+    else await this.#sendCapabilities();
     // Capability observation can outlast the connection; never start its timers after close or reconnect.
     if (this.#closing || !this.#accepted || socket !== this.#socket) return;
     this.#replayRequestedEvents(envelope.payload.resume);
@@ -785,15 +802,27 @@ export class RunnerConnection {
   /** Reports an agent that was installed, updated, signed out or removed since `known` was observed. */
   async #refreshCapabilities(known: ProviderDriverStatus[]): Promise<void> {
     const observed = await this.#harnessSessions.providerDriverStatuses();
-    if (!isDeepStrictEqual(observed, known)) await this.#sendCapabilities(observed);
+    if (this.#publishAuthentication || !isDeepStrictEqual(observed, known)) await this.#sendCapabilities(observed);
   }
 
   async #sendCapabilities(statuses?: ProviderDriverStatus[]): Promise<void> {
     const socket = this.#socket;
-    this.#providerStatuses = statuses ?? await this.#harnessSessions.providerDriverStatuses();
+    this.#capabilityObservations++;
+    try {
+      const authentication = this.#publishAuthentication ? this.#harnessSessions.observeProviderAuthentications() : undefined;
+      const [observed] = await Promise.all([statuses ?? this.#harnessSessions.providerDriverStatuses(), authentication]);
+      this.#providerStatuses = observed;
+    } finally {this.#capabilityObservations--;}
+    await this.#publishCapabilities(socket);
+  }
+
+  /** Sends what was last observed, without asking any provider again. */
+  async #publishCapabilities(socket = this.#socket): Promise<void> {
     const registry = new ProviderInstanceRegistry(this.#config, this.#providerStatuses);
-    const snapshot = registry.snapshot();
-    const payload: HcpHostCapabilitiesUpdatedPayload = { ...snapshot, workspaces: await withWorkspaceGit(snapshot.workspaces), workspace_management: this.#workspaces.snapshot(), provider_setup: this.#providerSetup.snapshot() };
+    const git = await withWorkspaceGit(registry.snapshot().workspaces);
+    const snapshot = registry.snapshot(new Date(), this.#publishAuthentication
+      ? id => this.#harnessSessions.latestProviderAuthentication(id) : undefined);
+    const payload: HcpHostCapabilitiesUpdatedPayload = { ...snapshot, workspaces: git, workspace_management: this.#workspaces.snapshot(), provider_setup: this.#providerSetup.snapshot() };
     if (socket === this.#socket && this.#accepted) this.#send(createHcpEnvelope("host.capabilities.updated", payload));
   }
 

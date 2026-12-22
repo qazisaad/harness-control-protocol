@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {mkdtemp, readFile, rm, watch} from "node:fs/promises";
+import {mkdtemp, readFile, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {test} from "node:test";
@@ -19,8 +19,9 @@ function provider(env: Record<string, string> = {}, overrides: Partial<ProviderI
     launch_args: [agent], env, ...overrides});
 }
 
+type Frame = {method?: string; params?: Record<string, unknown>; result?: unknown};
 type Fixture = {manager: HarnessSessionManager; cwd: string; record: string; start: HcpSessionStartPayload;
-  frames(): Promise<Array<{method?: string; params?: Record<string, unknown>; result?: unknown}>>; close(): Promise<void>};
+  frames(): Promise<Frame[]>; received(matches: (frame: Frame) => boolean): Promise<void>; close(): Promise<void>};
 
 async function fixture(env: Record<string, string> = {}, options: AcpHarnessAdapterOptions = {}): Promise<Fixture> {
   const cwd = await mkdtemp(join(tmpdir(), "hcp-acp-"));
@@ -31,10 +32,16 @@ async function fixture(env: Record<string, string> = {}, options: AcpHarnessAdap
   {adapterRegistry: new HarnessAdapterRegistry([adapter])});
   const start: HcpSessionStartPayload = {session_id: "session", workspace_id: "workspace", provider_instance_id: "acp-fake", driver_kind: "acp",
     cwd, model_selection: {model: "default"}, sandbox_mode: "danger_full_access", approval_policy: "ask", continue_session: false, mcp_servers: []};
-  return {manager, cwd, record, start,
-    async frames() {
-      const lines = (await readFile(record, "utf8").catch((error: NodeJS.ErrnoException) => {if (error.code === "ENOENT") return ""; throw error;})).trim();
-      return lines ? lines.split("\n").map(line => JSON.parse(line)) : [];
+  const frames = async (): Promise<Frame[]> => {
+    const lines = (await readFile(record, "utf8").catch((error: NodeJS.ErrnoException) => {if (error.code === "ENOENT") return ""; throw error;})).trim();
+    return lines ? lines.split("\n").map(line => JSON.parse(line)) : [];
+  };
+  return {manager, cwd, record, start, frames,
+    /** The agent records frames in its own process, so a frame the runner has sent can appear later. */
+    async received(matches) {
+      for (const deadline = Date.now() + 5_000; Date.now() < deadline; await new Promise(resolve => setTimeout(resolve, 10)))
+        if ((await frames()).some(matches)) return;
+      throw new Error("The agent did not receive the expected frame.");
     },
     async close() {
       if (manager.activeSessionCount()) await manager.stopSession("session", "cleanup");
@@ -157,20 +164,10 @@ test("cancel during model selection stops setup without sending a prompt", async
   const f = await fixture({FAKE_ACP_MODELS: "1", FAKE_ACP_HOLD_MODEL: "1"});
   try {
     await f.manager.startSession(f.start);
-    // Observe the real stdio fixture's request receipt, rather than relying on
-    // a sleep to guess which phase the adapter has reached.
-    const changes = watch(f.cwd, {signal: AbortSignal.timeout(5_000)});
-    const selected = (async () => {
-      for await (const _change of changes) {
-        if ((await f.frames()).some(frame => frame.method === "session/set_model")) return;
-      }
-      throw new Error("The model-selection request was not observed");
-    })();
     const events: Event[] = [];
     const completed = f.manager.sendTurn({session_id: "session", turn_id: "turn-1", input: "must not start",
       model_selection: {model: "m2"}}, event => events.push(event));
-    await selected;
-    await changes.return?.();
+    await f.received(frame => frame.method === "session/set_model");
     await f.manager.cancelTurn("session", "turn-1");
     events.push(...await completed);
     assert.equal(terminal(events).event_type, "turn.cancelled");
@@ -187,9 +184,11 @@ test("cancelling while a permission request is open answers it with ACP's cancel
       if (event.event_type === "approval.requested") void f.manager.cancelTurn("session", "turn-1");
     });
     assert.equal(terminal(events).event_type, "turn.cancelled");
-    const frames = await f.frames();
-    assert.ok(frames.some(frame => frame.method === "session/cancel"));
-    assert.ok(frames.some(frame => JSON.stringify(frame.result) === JSON.stringify({outcome: {outcome: "cancelled"}})));
+    // The agent can acknowledge session/cancel before reading the permission
+    // response. A later prompt on the same stream proves it consumed both.
+    assert.equal(terminal(await turn(f, "turn-2", "after")).event_type, "turn.completed");
+    await f.received(frame => frame.method === "session/cancel");
+    await f.received(frame => JSON.stringify(frame.result) === JSON.stringify({outcome: {outcome: "cancelled"}}));
   } finally {await f.close();}
 });
 

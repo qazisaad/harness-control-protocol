@@ -76,6 +76,7 @@ You don't need everything. Stop at the level your product needs.
 | [Native quota observations](native-rate-limits.md) | 3 | Quota events during a session |
 | [Native feedback](native-feedback.md) | 3 | Sending feedback to the provider |
 | [Account capacity](account-capacity.md) | 3 | Reading account limits without a session |
+| [Provider login binding](provider-authentication.md) | 3 | Requiring that a session runs under one exact provider login |
 | [Compatibility policy](compatibility.md) | — | What can change between versions |
 
 Release notes are in [releases/](releases/). Maintainer notes (migration handoff, parity evidence, release process, licence decision) are in [maintainers/](maintainers/).

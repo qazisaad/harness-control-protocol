@@ -5,7 +5,7 @@ import type {HcpHarnessEventPayload} from "@harness-control/protocol";
 import {z} from "zod";
 
 /** Sections that hold one replaceable record per key. Events are append-only and exits derive from them. */
-const recordSections = ["commandReceipts", "localActionReceipts", "providerSetupReceipts", "mcpReviews", "nativeConversations", "nativeWork"] as const;
+const recordSections = ["commandReceipts", "localActionReceipts", "providerSetupReceipts", "mcpReviews", "nativeConversations", "nativeWork", "providerAuthentications"] as const;
 export type RecordSection = typeof recordSections[number];
 
 const stateChangeSchema = z.discriminatedUnion("op", [
@@ -83,7 +83,7 @@ export class JournaledStateFile {
   close(state: object): void {
     if (!this.#journaled) return;
     this.#journal = undefined;
-    this.#replace(JSON.stringify({...state, version: 1}));
+    this.#replace(JSON.stringify({...compatible(state), version: 1}));
     this.#journaled = false;
     rmSync(this.#journalPath, {force: true});
   }
@@ -91,7 +91,7 @@ export class JournaledStateFile {
   #snapshot(state: object): {id: string; bytes: number; limit: number} {
     // A fresh identity detaches the previous journal the moment the snapshot replaces its file.
     const id = randomUUID();
-    const content = JSON.stringify({...state, version: 2, journal: id});
+    const content = JSON.stringify({...compatible(state), version: 2, journal: id});
     this.#replace(content);
     this.#journaled = true;
     return {id, bytes: 0, limit: Math.max(COMPACT_MIN_BYTES, content.length)};
@@ -111,6 +111,12 @@ export class JournaledStateFile {
     if (header === undefined || journalHeaderSchema.parse(JSON.parse(header)).journal !== journal) return [];
     return lines.map(line => z.array(stateChangeSchema).parse(JSON.parse(line)));
   }
+}
+
+/** Earlier runners refuse a file that names a section they do not know, so an unused newer section is left out. */
+function compatible(state: object): object {
+  const {providerAuthentications, ...earlier} = state as Partial<Sections>;
+  return providerAuthentications && Object.keys(providerAuthentications).length ? state : earlier;
 }
 
 function apply(state: Sections, change: z.infer<typeof stateChangeSchema>): void {

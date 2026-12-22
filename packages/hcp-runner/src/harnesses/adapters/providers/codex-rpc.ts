@@ -104,6 +104,12 @@ export class CodexRpc {
     );
   }
 
+  /** Fails every pending operation with the typed cause and ends the process. */
+  retire(error: Error): void {
+    this.#fail(error);
+    void this.process.stop();
+  }
+
   /** Every client request is bounded here, so no caller can await a hung app-server indefinitely. */
   request(method: string, params: unknown, options?: CodexRequestOptions): Promise<unknown> {
     if (this.#failure) return Promise.reject(this.#failure);

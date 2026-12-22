@@ -7106,6 +7106,10 @@
               "minimum": 60,
               "maximum": 86400
             },
+            "provider_authentication": {
+              "type": "boolean",
+              "const": true
+            },
             "resume": {
               "type": "object",
               "properties": {
@@ -8020,6 +8024,111 @@
                     ],
                     "additionalProperties": false
                   },
+                  "authentication": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "status": {
+                            "type": "string",
+                            "const": "observed"
+                          },
+                          "binding": {
+                            "type": "object",
+                            "properties": {
+                              "provider_instance_id": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              },
+                              "method": {
+                                "type": "string",
+                                "enum": [
+                                  "subscription",
+                                  "api_key",
+                                  "cloud_provider",
+                                  "workload_identity"
+                                ]
+                              },
+                              "verified_subject_ref": {
+                                "type": "string",
+                                "pattern": "^[a-f0-9]{64}$"
+                              },
+                              "identity_scope": {
+                                "type": "string",
+                                "pattern": "^[a-f0-9]{64}$"
+                              },
+                              "binding_generation": {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              }
+                            },
+                            "required": [
+                              "provider_instance_id",
+                              "method",
+                              "verified_subject_ref",
+                              "identity_scope",
+                              "binding_generation"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "evidence_kind": {
+                            "type": "string",
+                            "const": "provider_runtime"
+                          },
+                          "observed_at": {
+                            "type": "string",
+                            "format": "date-time",
+                            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                          }
+                        },
+                        "required": [
+                          "status",
+                          "binding",
+                          "evidence_kind",
+                          "observed_at"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "status": {
+                            "type": "string",
+                            "const": "unverified"
+                          },
+                          "reason": {
+                            "type": "string",
+                            "enum": [
+                              "unsupported",
+                              "unauthenticated",
+                              "conflicting_credentials",
+                              "isolation_unproved",
+                              "probe_failed"
+                            ]
+                          },
+                          "message": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 512
+                          },
+                          "observed_at": {
+                            "type": "string",
+                            "format": "date-time",
+                            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                          }
+                        },
+                        "required": [
+                          "status",
+                          "reason",
+                          "message",
+                          "observed_at"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  },
                   "models": {
                     "type": "array",
                     "items": {
@@ -8630,6 +8739,46 @@
         "payload": {
           "type": "object",
           "properties": {
+            "required_authentication": {
+              "type": "object",
+              "properties": {
+                "provider_instance_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "method": {
+                  "type": "string",
+                  "enum": [
+                    "subscription",
+                    "api_key",
+                    "cloud_provider",
+                    "workload_identity"
+                  ]
+                },
+                "verified_subject_ref": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                "identity_scope": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                "binding_generation": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                }
+              },
+              "required": [
+                "provider_instance_id",
+                "method",
+                "verified_subject_ref",
+                "identity_scope",
+                "binding_generation"
+              ],
+              "additionalProperties": false
+            },
             "expected_native_reference": {
               "type": "string",
               "minLength": 1,
@@ -16770,6 +16919,46 @@
                   "type": "boolean",
                   "const": true
                 },
+                "provider_authentication": {
+                  "type": "object",
+                  "properties": {
+                    "provider_instance_id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "method": {
+                      "type": "string",
+                      "enum": [
+                        "subscription",
+                        "api_key",
+                        "cloud_provider",
+                        "workload_identity"
+                      ]
+                    },
+                    "verified_subject_ref": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    },
+                    "identity_scope": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    },
+                    "binding_generation": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    }
+                  },
+                  "required": [
+                    "provider_instance_id",
+                    "method",
+                    "verified_subject_ref",
+                    "identity_scope",
+                    "binding_generation"
+                  ],
+                  "additionalProperties": false
+                },
                 "local_capabilities": {
                   "type": "array",
                   "items": {
@@ -17302,6 +17491,46 @@
                 "native_conversation_ready": {
                   "type": "boolean",
                   "const": true
+                },
+                "provider_authentication": {
+                  "type": "object",
+                  "properties": {
+                    "provider_instance_id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "method": {
+                      "type": "string",
+                      "enum": [
+                        "subscription",
+                        "api_key",
+                        "cloud_provider",
+                        "workload_identity"
+                      ]
+                    },
+                    "verified_subject_ref": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    },
+                    "identity_scope": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    },
+                    "binding_generation": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    }
+                  },
+                  "required": [
+                    "provider_instance_id",
+                    "method",
+                    "verified_subject_ref",
+                    "identity_scope",
+                    "binding_generation"
+                  ],
+                  "additionalProperties": false
                 },
                 "local_capabilities": {
                   "type": "array",
@@ -18501,6 +18730,46 @@
                   "type": "boolean",
                   "const": true
                 },
+                "provider_authentication": {
+                  "type": "object",
+                  "properties": {
+                    "provider_instance_id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "method": {
+                      "type": "string",
+                      "enum": [
+                        "subscription",
+                        "api_key",
+                        "cloud_provider",
+                        "workload_identity"
+                      ]
+                    },
+                    "verified_subject_ref": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    },
+                    "identity_scope": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    },
+                    "binding_generation": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    }
+                  },
+                  "required": [
+                    "provider_instance_id",
+                    "method",
+                    "verified_subject_ref",
+                    "identity_scope",
+                    "binding_generation"
+                  ],
+                  "additionalProperties": false
+                },
                 "local_capabilities": {
                   "type": "array",
                   "items": {
@@ -19033,6 +19302,46 @@
                 "native_conversation_ready": {
                   "type": "boolean",
                   "const": true
+                },
+                "provider_authentication": {
+                  "type": "object",
+                  "properties": {
+                    "provider_instance_id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "method": {
+                      "type": "string",
+                      "enum": [
+                        "subscription",
+                        "api_key",
+                        "cloud_provider",
+                        "workload_identity"
+                      ]
+                    },
+                    "verified_subject_ref": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    },
+                    "identity_scope": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    },
+                    "binding_generation": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    }
+                  },
+                  "required": [
+                    "provider_instance_id",
+                    "method",
+                    "verified_subject_ref",
+                    "identity_scope",
+                    "binding_generation"
+                  ],
+                  "additionalProperties": false
                 },
                 "local_capabilities": {
                   "type": "array",

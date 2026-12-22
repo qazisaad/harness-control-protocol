@@ -7,7 +7,7 @@ import {projectHcpNativeProposalInputsComplete} from "./native-proposal-inputs.j
 import {projectHcpProposedPlansComplete, type ProposedPlanContentOptions} from "./proposed-plans.js";
 import {projectHcpNativePlanObservationsComplete, type NativePlanContentOptions} from "./native-plan-observations.js";
 import {
-  createHcpEnvelope, parseHcpMessage, HcpSessionEventReducer, HcpAccountUsageReducer, HCP_COMMITTED_EVENT_CURSOR_CAPABILITY,
+  createHcpEnvelope, parseHcpMessage, HcpSessionEventReducer, HcpAccountUsageReducer, HCP_COMMITTED_EVENT_CURSOR_CAPABILITY, HCP_PROVIDER_AUTHENTICATION_CAPABILITY,
   type HcpMessage, type HcpHostHelloPayload, type HcpHostAcceptedPayload, type HcpHostEventsCommittedPayload,
   type HcpEventApplyResult, type HcpSnapshotApplyResult, type HcpCommandNackPayload,
   type HarnessContentReference,
@@ -171,6 +171,9 @@ export class HcpHostConnection {
   send<C extends HcpCommand>(input: C, options: WaitOptions = {}): Promise<HcpCommandResponse<C["type"]>> {
     const command = parseCommand(input);
     if (this.#state.kind !== "accepted") throw new Error("Runner is not connected and accepted.");
+    if (command.type === "harness.session.start" && command.payload.required_authentication
+        && !this.#state.hello.capabilities.includes(HCP_PROVIDER_AUTHENTICATION_CAPABILITY))
+      throw new Error("Runner cannot enforce the required provider login. Update the runner; do not send the session without the requirement.");
     options.signal?.throwIfAborted();
     const timeoutMs = options.timeoutMs ?? 30_000;
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) throw new Error("Invalid command timeout.");

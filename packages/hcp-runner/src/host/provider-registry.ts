@@ -5,6 +5,7 @@ import type {
   HcpHostCapabilitiesUpdatedPayload,
 } from "@harness-control/protocol";
 
+import type { ProviderAuthentication } from "@harness-control/protocol";
 import type { ProviderInstanceConfig, RunnerConfig } from "../config/index.js";
 
 export type ProviderRegistrySnapshot = {
@@ -57,11 +58,13 @@ export class ProviderInstanceRegistry {
     return new ProviderInstanceRegistry(config, drivers);
   }
 
-  snapshot(now: Date = new Date()): ProviderRegistrySnapshot {
+  /** `authentication` supplies each instance's last login observation to a host that asked for them. */
+  snapshot(now: Date = new Date(), authentication?: (providerInstanceId: string) => ProviderAuthentication | undefined): ProviderRegistrySnapshot {
     return {
-      providers: this.#config.provider_instances.map((provider: ProviderInstanceConfig) =>
-        this.#snapshotProvider(provider, now),
-      ),
+      providers: this.#config.provider_instances.map((provider: ProviderInstanceConfig) => {
+        const observed = authentication?.(provider.id);
+        return {...this.#snapshotProvider(provider, now), ...(observed ? {authentication: observed} : {})};
+      }),
       local_capabilities: this.#config.local_capabilities.map((capability) => ({
         id: capability.id,
         status: capability.status,

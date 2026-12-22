@@ -3,6 +3,8 @@ import {harnessImageFilesSchema, harnessOwnedImageInputsSchema, HARNESS_OWNED_IM
 export * from "./image-files.js";
 import { hcpAccountsReadPayloadSchema, hcpAccountsSnapshotPayloadSchema, type HcpAccountsReadPayload, type HcpAccountsSnapshotPayload } from "./accounts.js";
 export * from "./accounts.js";
+export * from "./provider-authentication.js";
+import {providerAuthenticationBindingSchema, providerAuthenticationSchema, type ProviderAuthentication, type ProviderAuthenticationBinding} from "./provider-authentication.js";
 import { hcpConversationRequestPayloadSchema, hcpConversationResultPayloadSchema, type HcpConversationRequestPayload, type HcpConversationResultPayload } from "./conversation.js";
 import {harnessContentReferenceSchema, type HarnessContentReference} from "./content.js";
 export * from "./conversation.js";
@@ -281,6 +283,11 @@ export type HcpHostAcceptedPayload = {
    * lists the `machine_health` capability; omit it to receive no health reports.
    */
   machine_health_interval_seconds?: number;
+  /**
+   * Opt-in: publish `authentication` on provider snapshots. Send it only to a runner whose hello lists the
+   * `provider_authentication_binding` capability; omit it to receive none and to spend no identity probes.
+   */
+  provider_authentication?: true;
   resume?: HostResumeCursor;
 };
 
@@ -502,6 +509,8 @@ export type HarnessProviderSnapshot = {
   checked_at?: string;
   continuation_group_key?: string;
   auth?: ProviderAuthSnapshot;
+  /** Verified login identity for execution binding; present only after `host.accepted.provider_authentication`. */
+  authentication?: ProviderAuthentication;
   models: HarnessModel[];
   hidden_models?: string[];
   model_order?: string[];
@@ -653,6 +662,12 @@ export type RunnerStdioMcpProfileAttachment = {
 export type McpServerAttachment = StreamableHttpMcpServerAttachment | RunnerStdioMcpProfileAttachment;
 
 export type HcpSessionStartPayload = {
+  /**
+   * The login this session must run as, copied from a provider snapshot. The runner proves it before every
+   * provider use and refuses the session or turn otherwise; it is never ignored or downgraded. Omission is
+   * explicit unprotected use.
+   */
+  required_authentication?: ProviderAuthenticationBinding;
   expected_native_reference?: string;
   policy_control_authority?: HarnessNativePolicyControlAuthority;
   conversation_transition?: {transition_id: string; expected_history_hash: string; change?: "policy" | "mcp_catalog"};
@@ -1272,6 +1287,7 @@ export const hcpHostAcceptedPayloadSchema = z
     heartbeat_interval_seconds: z.number().int().positive(),
     // Health sampling may spawn a short OS query; the floor keeps it a low-frequency report.
     machine_health_interval_seconds: z.number().int().min(60).max(86_400).optional(),
+    provider_authentication: z.literal(true).optional(),
     resume: hcpHostResumeCursorSchema.optional(),
   })
   .strict();
@@ -1421,6 +1437,7 @@ export const harnessProviderSnapshotSchema = z
     checked_at: timestampSchema.optional(),
     continuation_group_key: nonEmptyStringSchema.optional(),
     auth: providerAuthSnapshotSchema.optional(),
+    authentication: providerAuthenticationSchema.optional(),
     models: z.array(harnessModelSchema),
     hidden_models: z.array(z.string()).optional(),
     model_order: z.array(z.string()).optional(),
@@ -1444,7 +1461,11 @@ export const harnessProviderSnapshotSchema = z
       .nullable()
       .optional(),
   })
-  .strict();
+  .strict()
+  .refine(provider => provider.authentication?.status !== "observed"
+    || provider.authentication.binding.provider_instance_id === provider.provider_instance_id, {
+    message: "An authentication binding belongs to its own provider instance.", path: ["authentication", "binding", "provider_instance_id"],
+  });
 
 export const hcpWorkspaceSchema = z
   .object({
@@ -1728,6 +1749,7 @@ function validateImageAdmission(input: {images?: HcpImageInput[] | undefined; im
 
 export const hcpSessionStartPayloadSchema = z
   .object({
+    required_authentication: providerAuthenticationBindingSchema.optional(),
     expected_native_reference: nonEmptyStringSchema.max(512).optional(),
     policy_control_authority: harnessNativePolicyControlAuthoritySchema.optional(),
     conversation_transition: z.object({transition_id: z.string().min(1).max(512), expected_history_hash: z.string().regex(/^[a-f0-9]{64}$/),
@@ -1773,6 +1795,8 @@ export const hcpSessionStartPayloadSchema = z
     }).optional(),
   })
   .strict().superRefine((value, ctx) => {
+    if (value.required_authentication && value.required_authentication.provider_instance_id !== value.provider_instance_id)
+      ctx.addIssue({code: "custom", path: ["required_authentication", "provider_instance_id"], message: "The required authentication belongs to another provider instance."});
     if (value.expected_native_reference && (!value.continue_session || !value.continuation_group_key || value.first_turn))
       ctx.addIssue({code: "custom", path: ["expected_native_reference"], message: "Expected native identity requires an explicit no-model retained continuation."});
     if (value.policy_control_authority) {
@@ -2774,6 +2798,8 @@ const sessionEventDataSchema = z
     model_selection: harnessModelSelectionSchema.optional(),
     mcp_server_count: z.number().int().nonnegative().optional(),
     native_conversation_ready: z.literal(true).optional(),
+    /** The login the runner verified and holds this session to; absent on an unprotected session. */
+    provider_authentication: providerAuthenticationBindingSchema.optional(),
     local_capabilities: z.array(nonEmptyStringSchema).optional(),
     message: z.string().optional(),
   })

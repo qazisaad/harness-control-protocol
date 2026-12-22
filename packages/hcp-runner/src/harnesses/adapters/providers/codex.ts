@@ -38,6 +38,7 @@ import {
 import type { NativeTurnLimits } from "./native-turn-monitor.js";
 import { runCodexTurn, runRetainedCodexTurn, initializeCodexConversation, materializeEmptyCodexConversation, openReplacementCodexConversation, type CodexRuntimeLease } from "./codex-runtime.js";
 import {CodexRpc} from "./codex-rpc.js";
+import {observeCodexAuthentication} from "./codex-authentication.js";
 import {describeProviderReleases, providerHasFeature, providerSupport} from "../../provider-releases.js";
 import {CodexOwnedWork} from "./codex-work.js";
 import {forkRetainedCodexWork, readRetainedCodexHistory, reconcileRetainedCodexWork} from "./codex-retained-history.js";
@@ -115,6 +116,9 @@ export class CodexHarnessAdapter implements HarnessAdapter {
       "codex",
       options.turnLimits,
     );
+  }
+  observeAuthentication(input: Parameters<NonNullable<HarnessAdapter["observeAuthentication"]>>[0]) {
+    return observeCodexAuthentication(input.provider, input.peers, input.signal);
   }
   async probe(provider: ProviderInstanceConfig): Promise<ProviderDriverStatus> {
     const executable: string = provider.executable_path ?? "codex";

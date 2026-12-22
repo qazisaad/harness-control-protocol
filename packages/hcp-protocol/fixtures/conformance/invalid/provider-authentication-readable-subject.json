@@ -1,0 +1,27 @@
+{
+  "id": "protected-session-start",
+  "type": "harness.session.start",
+  "version": "hcp.v0",
+  "sent_at": "2026-01-01T00:00:00Z",
+  "payload": {
+    "session_id": "session-1",
+    "workspace_id": "workspace-1",
+    "provider_instance_id": "provider-1",
+    "driver_kind": "codex",
+    "cwd": "/tmp/workspace",
+    "sandbox_mode": "workspace_write",
+    "approval_policy": "ask",
+    "continue_session": false,
+    "model_selection": {
+      "model": "gpt-5.3-codex"
+    },
+    "mcp_servers": [],
+    "required_authentication": {
+      "provider_instance_id": "provider-1",
+      "method": "subscription",
+      "verified_subject_ref": "person@example.com",
+      "identity_scope": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "binding_generation": "2f1b9d5e-7c1a-4e0f-9b7d-0b8f3f6d2a11"
+    }
+  }
+}

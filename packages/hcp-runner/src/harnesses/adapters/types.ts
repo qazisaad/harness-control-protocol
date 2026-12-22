@@ -6,7 +6,9 @@ import type { ProviderInstanceConfig } from "../../config/index.js";
 import type { ProviderDriverStatus } from "../../host/provider-registry.js";
 import type { NativeConversation } from "../../state/index.js";
 import type { HcpConversationRequestPayload, HcpConversationResultPayload } from "@harness-control/protocol";
-import type {HarnessContentReference, HarnessInstructionPlacement} from "@harness-control/protocol";
+import {PROVIDER_AUTHENTICATION_ERROR_CODES} from "@harness-control/protocol";
+import type {HarnessContentReference, HarnessInstructionPlacement, ProviderAuthenticationBinding, ProviderAuthenticationRejectionReason,
+  ProviderAuthenticationUnverifiedReason} from "@harness-control/protocol";
 
 export type HarnessConversationOperation = Exclude<HcpConversationRequestPayload["operation"]["kind"], "retire" | "steer" | "content" | "work" | "input_file" | "feedback" | "goal" | "policy">;
 
@@ -154,7 +156,25 @@ export type HarnessAdapterStopInput = {
   reason?: string;
 };
 
+/** Who a provider's own runtime says is signed in. The manager adds the instance and generation that make it a binding. */
+export type ProviderSubject = Pick<ProviderAuthenticationBinding, "method" | "verified_subject_ref" | "identity_scope">;
+export type ProviderSubjectObservation =
+  | {status: "observed"; subject: ProviderSubject}
+  | {status: "unverified"; reason: ProviderAuthenticationUnverifiedReason; message: string};
+
+export function sameProviderSubject(left: ProviderSubject, right: ProviderSubject): boolean {
+  return left.method === right.method && left.verified_subject_ref === right.verified_subject_ref && left.identity_scope === right.identity_scope;
+}
+
 export type HarnessAdapter = {
+  /**
+   * Reads the login of a fresh process in the environment sessions run in, without a model request. An adapter
+   * that implements this must also hold every process that runs a model to `required_authentication` of its start
+   * payload, before the first prompt and for as long as the process lives. Omission means protected use is unsupported.
+   */
+  observeAuthentication?(input: {provider: ProviderInstanceConfig;
+    /** The other enabled instances of this driver, whose login store must be separate. */
+    peers: readonly ProviderInstanceConfig[]; signal: AbortSignal}): Promise<ProviderSubjectObservation>;
   /** Pure projection of retained private custody into the identity emitted by native session readiness. */
   publicNativeReference?(retainedReference: string): string;
   /** The manager may project verified owned workspace files into user-level input. */
@@ -237,5 +257,13 @@ export class HarnessAdapterError extends Error {
   ) {
     super(message);
     this.name = "HarnessAdapterError";
+  }
+}
+
+/** A protected operation was refused because the login it requires is not proved. */
+export class ProviderAuthenticationError extends HarnessAdapterError {
+  constructor(readonly rejection: ProviderAuthenticationRejectionReason, message: string) {
+    super(PROVIDER_AUTHENTICATION_ERROR_CODES[rejection], message);
+    this.name = "ProviderAuthenticationError";
   }
 }

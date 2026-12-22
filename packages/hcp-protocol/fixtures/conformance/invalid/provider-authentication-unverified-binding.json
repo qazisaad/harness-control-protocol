@@ -1,0 +1,34 @@
+{
+  "id": "provider-authentication",
+  "type": "host.capabilities.updated",
+  "version": "hcp.v0",
+  "sent_at": "2026-01-01T00:00:00Z",
+  "payload": {
+    "providers": [
+      {
+        "provider_instance_id": "provider-1",
+        "driver_kind": "codex",
+        "enabled": true,
+        "installed": true,
+        "status": "ready",
+        "availability": "available",
+        "models": [],
+        "authentication": {
+          "status": "unverified",
+          "reason": "unsupported",
+          "message": "This coding agent offers no supported way to prove which account a session uses.",
+          "observed_at": "2026-01-01T00:00:00Z",
+          "binding": {
+            "provider_instance_id": "provider-1",
+            "method": "subscription",
+            "verified_subject_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "identity_scope": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "binding_generation": "2f1b9d5e-7c1a-4e0f-9b7d-0b8f3f6d2a11"
+          }
+        }
+      }
+    ],
+    "local_capabilities": [],
+    "workspaces": []
+  }
+}

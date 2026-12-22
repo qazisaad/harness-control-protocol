@@ -22,6 +22,7 @@ import {
   harnessNativeGoalResultSchema,
   harnessNativeHistorySeedSchema,
   harnessNativeConversationReplacementSchema,
+  providerAuthenticationBindingSchema,
   type HostResumeCursor,
   type HostRetainedEventRanges,
   type LocalActionErrorPayload,
@@ -90,6 +91,7 @@ type RunnerStateData = {
   mcpReviews: Record<string, PersistedMcpReview>;
   nativeConversations: Record<string, NativeConversation>;
   nativeWork: Record<string, NativeWorkState>;
+  providerAuthentications: Record<string, ProviderAuthenticationRecord>;
   exitedSessions: Record<string, true>;
 };
 
@@ -110,7 +112,7 @@ const nativeWorkDictionarySchema = z.unknown().transform((input, context): Recor
 });
 const nativeWorkStateSchema = z.object({scope: z.object({provider_instance_id: z.string(), provider_binding_hash: z.string(),
   workspace_id: z.string(), cwd: z.string(), execution_binding_hash: z.string(), execution_profile: z.string().optional(),
-  conversation_key: z.string().min(1).max(512).optional()}).strict(),
+  conversation_key: z.string().min(1).max(512).optional(), provider_authentication: providerAuthenticationBindingSchema.optional()}).strict(),
   items: nativeWorkDictionarySchema, retired: nativeWorkDictionarySchema.default({}),
   /** Earlier admissions retain their exact execution binding when an idle policy changes. */
   execution_bindings: z.array(z.object({kind: z.enum(["root", "work"]), admission_id: z.string().min(1).max(512),
@@ -198,6 +200,8 @@ const nativeConversationSchema = z.object({native_thread_id: z.string().min(1), 
       "Configuration transitions must have unique identities.").optional(),
   updated_at: z.string().datetime({offset: true}), last_session_id: z.string(), provider_instance_id: z.string(), provider_binding_hash: z.string(), workspace_id: z.string(), cwd: z.string(),
   fresh: z.literal(true).optional(),
+  /** The login this conversation is bound to for life; absent for unprotected use. */
+  provider_authentication: providerAuthenticationBindingSchema.optional(),
   approval_policy: z.enum(["ask", "auto_edits", "full_access"]).optional(),
   approval_reviewer: z.enum(["user", "native_auto"]).optional(),
   approval_options: harnessApprovalOptionsSchema.optional(),
@@ -220,6 +224,13 @@ const nativeConversationSchema = z.object({native_thread_id: z.string().min(1), 
     result: hcpConversationResultPayloadSchema.optional()}).strict().optional(),
   history_replacement: nativeHistoryReplacementSchema.optional()}).strict();
 export type NativeConversation = z.infer<typeof nativeConversationSchema>;
+
+/** The current login generation of one configured instance, with the configuration it was observed under. */
+const providerAuthenticationRecordSchema = z.object({
+  configuration_hash: z.string().regex(/^[a-f0-9]{64}$/),
+  binding: providerAuthenticationBindingSchema,
+}).strict();
+export type ProviderAuthenticationRecord = z.infer<typeof providerAuthenticationRecordSchema>;
 
 const persistedCommandReceiptSchema = z.discriminatedUnion("outcome", [
   z
@@ -278,6 +289,7 @@ const runnerStateDataSchema = z
     mcpReviews: z.record(z.string(), persistedMcpReviewSchema).default({}),
     nativeConversations: z.record(z.string(), nativeConversationSchema).default({}),
     nativeWork: z.record(z.string(), nativeWorkStateSchema).default({}),
+    providerAuthentications: z.record(z.string(), providerAuthenticationRecordSchema).default({}),
     exitedSessions: z.record(z.string(), z.literal(true)).default({}),
   })
   .strict();
@@ -331,6 +343,10 @@ export interface RunnerStateStore {
   setLocalActionReceipt(requestId: string, receipt: PersistedLocalActionReceipt): void;
   getProviderSetupReceipt(requestId: string): PersistedProviderSetupReceipt | undefined;
   setProviderSetupReceipt(requestId: string, receipt: PersistedProviderSetupReceipt): void;
+  providerAuthenticationIds(): string[];
+  providerAuthentication(providerInstanceId: string): ProviderAuthenticationRecord | undefined;
+  saveProviderAuthentication(record: ProviderAuthenticationRecord): void;
+  deleteProviderAuthentication(providerInstanceId: string): void;
 }
 
 abstract class BaseRunnerStateStore implements RunnerStateStore {
@@ -347,7 +363,7 @@ abstract class BaseRunnerStateStore implements RunnerStateStore {
   constructor(data: RunnerStateData, options: RunnerStateStoreOptions) {
     this.data = data;
     // External IDs are dictionary keys, including Object.prototype names.
-    for (const key of ["events", "commandReceipts", "localActionReceipts", "providerSetupReceipts", "mcpReviews", "nativeConversations", "nativeWork", "exitedSessions"] as const)
+    for (const key of ["events", "commandReceipts", "localActionReceipts", "providerSetupReceipts", "mcpReviews", "nativeConversations", "nativeWork", "providerAuthentications", "exitedSessions"] as const)
       this.data[key] = Object.assign(Object.create(null), this.data[key]);
     for (const [id, events] of Object.entries(data.events))
       if (events.some(event => event.event_type === "session.exited")) this.data.exitedSessions[id] = true;
@@ -896,6 +912,24 @@ abstract class BaseRunnerStateStore implements RunnerStateStore {
     this.persist([this.#record("providerSetupReceipts", requestId)]);
   }
 
+  providerAuthenticationIds(): string[] {return Object.keys(this.data.providerAuthentications);}
+
+  providerAuthentication(providerInstanceId: string): ProviderAuthenticationRecord | undefined {
+    const record = this.data.providerAuthentications[providerInstanceId];
+    return record && structuredClone(record);
+  }
+
+  saveProviderAuthentication(record: ProviderAuthenticationRecord): void {
+    const id = record.binding.provider_instance_id;
+    this.data.providerAuthentications[id] = structuredClone(record);
+    this.persist([this.#record("providerAuthentications", id)]);
+  }
+
+  deleteProviderAuthentication(providerInstanceId: string): void {
+    delete this.data.providerAuthentications[providerInstanceId];
+    this.persist([this.#record("providerAuthentications", providerInstanceId)]);
+  }
+
   /** Expiry follows from each stored `settledAt`, so it is repeated on load instead of being stored. */
   #pruneExpiredReceipts(): void {
     const cutoff: number = this.#now().getTime() - this.#receiptRetentionMs;
@@ -950,6 +984,7 @@ function emptyRunnerState(): RunnerStateData {
     mcpReviews: {},
     nativeConversations: {},
     nativeWork: {},
+    providerAuthentications: {},
     exitedSessions: {},
   };
 }

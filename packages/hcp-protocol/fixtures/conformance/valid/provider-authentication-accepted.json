@@ -1,0 +1,11 @@
+{
+  "id": "provider-authentication-accepted",
+  "type": "host.accepted",
+  "version": "hcp.v0",
+  "sent_at": "2026-01-01T00:00:00Z",
+  "payload": {
+    "protocol_version": "hcp.v0",
+    "heartbeat_interval_seconds": 30,
+    "provider_authentication": true
+  }
+}

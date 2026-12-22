@@ -14,6 +14,8 @@ export type { AccountCollector, AccountReadContext } from "./shared.js";
 export class AccountUsageReader {
   readonly #inflight = new Map<string, Promise<AccountUsageObservation>>();
   readonly #cache = new Map<string, { expires: number; observation: AccountUsageObservation }>();
+  /** Counts login changes, so a read can tell that it spans one. */
+  readonly #logins = new Map<string, number>();
   readonly #controllers = new Set<AbortController>();
   readonly #collectors: ReadonlyMap<string, AccountCollector>;
   readonly #timeoutMs: number;
@@ -52,6 +54,13 @@ export class AccountUsageReader {
     return hcpAccountsSnapshotPayloadSchema.parse({ request_id: requestId, host_id: this.config.host_id ?? this.config.runner_id, providers });
   }
 
+  /** Drops what was read under a login that ended; a read still in progress is not kept or returned. */
+  invalidate(providerInstanceId: string): void {
+    this.#cache.delete(providerInstanceId);
+    this.#logins.set(providerInstanceId, (this.#logins.get(providerInstanceId) ?? 0) + 1);
+    this.#inflight.delete(providerInstanceId);
+  }
+
   async close(): Promise<void> {
     this.#closed = true;
     for (const controller of this.#controllers) controller.abort();
@@ -67,10 +76,12 @@ export class AccountUsageReader {
     if (cached && cached.expires > Date.now()) return Promise.resolve(structuredClone(cached.observation));
     const pending = this.#inflight.get(provider.id);
     if (pending) return pending;
+    const login = this.#logins.get(provider.id);
     const read = this.#collect(provider, collector).then(observation => {
+      if (this.#logins.get(provider.id) !== login) return unavailable("provider_error", "The provider login changed during the read. Read it again.");
       this.#cache.set(provider.id, { expires: Date.now() + this.#cacheMs, observation });
       return observation;
-    }).finally(() => this.#inflight.delete(provider.id));
+    }).finally(() => {if (this.#inflight.get(provider.id) === read) this.#inflight.delete(provider.id);});
     this.#inflight.set(provider.id, read);
     return read;
   }

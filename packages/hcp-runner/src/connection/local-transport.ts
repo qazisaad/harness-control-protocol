@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import {
   HCP_MESSAGE_MAX_ENCODED_BYTES,
+  HCP_PROVIDER_AUTHENTICATION_CAPABILITY,
   HCP_VERSION,
   createHcpEnvelope,
   parseJsonHcpMessage,
@@ -55,6 +56,8 @@ export function createLocalHcpConnection(options: LocalHcpTransportOptions): Loc
   const { config, harnessSessions, sendToHost } = options;
   const runnerVersion = options.runnerVersion ?? DEFAULT_RUNNER_VERSION;
   let accepted = false;
+  let publishAuthentication = false;
+  let latestStatuses: Awaited<ReturnType<typeof harnessSessions.providerDriverStatuses>> | undefined;
   let closed = false;
   const sentSequences = new Map<string, number>();
 
@@ -78,11 +81,24 @@ export function createLocalHcpConnection(options: LocalHcpTransportOptions): Loc
 
   const sendCapabilities = async (): Promise<void> => {
     if (!accepted || closed) return;
-    const statuses = await harnessSessions.providerDriverStatuses();
-    const registry = new ProviderInstanceRegistry(config, statuses);
-    const payload: HcpHostCapabilitiesUpdatedPayload = registry.snapshot();
+    const [statuses] = await Promise.all([harnessSessions.providerDriverStatuses(),
+      publishAuthentication ? harnessSessions.observeProviderAuthentications() : undefined]);
+    latestStatuses = statuses;
+    publishCapabilities();
+  };
+
+  /** Sends what was last observed, without asking any provider again. */
+  const publishCapabilities = (): void => {
+    if (!latestStatuses) return;
+    const payload: HcpHostCapabilitiesUpdatedPayload = new ProviderInstanceRegistry(config, latestStatuses)
+      .snapshot(new Date(), publishAuthentication ? id => harnessSessions.latestProviderAuthentication(id) : undefined);
     emit(createHcpEnvelope("host.capabilities.updated", payload));
   };
+
+  // The observation is recorded after its listeners run.
+  const unsubscribeAuthentication = harnessSessions.subscribeAuthenticationChanges(() => {
+    if (publishAuthentication) setImmediate(publishCapabilities);
+  });
 
   const ack = (commandId: string, duplicate = false): void => {
     emit(createHcpEnvelope("hcp.command.ack", {
@@ -119,6 +135,7 @@ export function createLocalHcpConnection(options: LocalHcpTransportOptions): Loc
           "durable_at_least_once",
           "session_snapshots",
           "local_in_process_transport",
+          HCP_PROVIDER_AUTHENTICATION_CAPABILITY,
         ],
         ...(retainedEvents ? { retained_events: retainedEvents } : {}),
       };
@@ -151,12 +168,14 @@ export function createLocalHcpConnection(options: LocalHcpTransportOptions): Loc
         switch (envelope.type) {
           case "host.accepted": {
             accepted = true;
+            publishAuthentication = envelope.payload.provider_authentication === true;
             await sendCapabilities();
             return;
           }
           case "host.rejected": {
             closed = true;
             unsubscribeEvents();
+            unsubscribeAuthentication();
             return;
           }
           case "host.events.committed": {
@@ -241,6 +260,7 @@ export function createLocalHcpConnection(options: LocalHcpTransportOptions): Loc
       closed = true;
       accepted = false;
       unsubscribeEvents();
+      unsubscribeAuthentication();
       await harnessSessions.close();
     },
   };

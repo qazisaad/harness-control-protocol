@@ -1,5 +1,6 @@
 export {
   HarnessAdapterError,
+  ProviderAuthenticationError,
   type HarnessAdapter,
   type HarnessAdapterCancelInput,
   type HarnessAdapterConversationInput,
