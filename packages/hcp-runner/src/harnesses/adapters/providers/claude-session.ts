@@ -501,7 +501,9 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
   }
   async #consume(): Promise<void> {
     try {
-      for await (const message of this.#stream!) await this.#handle(message);
+      for await (const message of this.#stream!) try {await this.#handle(message);}
+      // Leaving the loop first waits for the process to end, which would then be reported as the cause.
+      catch (failure) {this.#lose("runtime_error", failure); throw failure;}
       if (!this.#stopping) this.#lose("native_exit", error("native_stream_closed", "The native stream ended without an owned unload."));
     } catch (failure) {this.#lose("runtime_error", failure);}
   }
@@ -515,6 +517,8 @@ export class PersistentClaudeSession implements HarnessNativeInteractions {
         throw error("policy_mismatch", "Claude reported another effective permission mode during idle replacement.");
       this.#policyProof.observed_at = new Date().toISOString(); this.#policyProof.resolve(); return;
     }
+    // Tells an attached screen to redraw. Claude 2.1.355 sends it before `init`; it proves neither policy nor progress.
+    if (z.object({type: z.literal("system"), subtype: z.literal("ui_invalidate")}).safeParse(message).success) return;
     // Background task frames belong to earlier work; they do not prove the active root's request is answered.
     if (this.#active && !(message.type === "system" && (message.subtype.startsWith("task_") || message.subtype === "background_tasks_changed")))
       this.#active.monitor.activity();
