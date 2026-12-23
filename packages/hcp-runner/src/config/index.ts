@@ -102,6 +102,8 @@ export type McpStdioProfileConfig = z.infer<typeof McpStdioProfileConfigSchema>;
 
 export const RunnerConfigSchema = z.object({
   runner_id: z.string().min(1),
+  /** Local operator exports just these configured folders and API profiles. */
+  restricted_export: z.literal(true).optional(),
   host_id: z.string().min(1).optional(),
   control_plane_url: controlPlaneUrlSchema,
   credentials_path: z.string().min(1).optional(),
@@ -125,6 +127,13 @@ export const RunnerConfigSchema = z.object({
       { id: "dev_server", status: "available", scopes: ["workspace"], approval_required: true },
     ]),
 }).superRefine((config, context): void => {
+  if (config.restricted_export) {
+    if (config.provider_setup || config.workspace_management || config.mcp_stdio_profiles.length || config.local_capabilities.length)
+      context.addIssue({code: "custom", message: "Restricted exports require local_capabilities: [] and no remote setup, folder management or stdio servers."});
+    if (!config.workspaces.length || config.workspaces.some(w => !isAbsolute(w.path)) ||
+        !config.provider_instances.length || config.provider_instances.some(p => !p.home || !isAbsolute(p.home) || !p.enabled))
+      context.addIssue({code: "custom", message: "List exported workspaces and enabled profiles with absolute paths and dedicated homes."});
+  }
   if (new Set(config.workspaces.map(workspace => workspace.id)).size !== config.workspaces.length) {
     context.addIssue({ code: "custom", path: ["workspaces"], message: "Workspace ids must be unique" });
   }

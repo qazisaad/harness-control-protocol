@@ -358,3 +358,10 @@ Before opening a larger change, start with an issue describing the use case and 
 ## License
 
 Harness Control Protocol is licensed under the [Apache License 2.0](LICENSE). The license was chosen because this project is intended to be adopted by applications, companies, and open-source infrastructure while preserving a clear patent grant.
+
+### Restricted API export
+
+For an operator-isolated installation, use `hcp-runner connect <url> --restricted-export --config /absolute/path/team-runner.json`.
+Prepare the file locally with `restricted_export: true`, explicit workspaces, enabled API profiles with separate absolute home paths, and `local_capabilities: []`. Omit workspace management, remote agent installation and stdio servers. Use fresh state and credentials, and leave the connection in its isolated environment. The runner advertises `restricted_api_export_v1` and refuses session starts without an API key binding. Reconnecting preserves the local export list.
+
+The capability describes runner controls only. The operator must independently restrict the execution environment, including file access, credentials, IPC and network reachability. Never export a personal environment or reuse its runner state.

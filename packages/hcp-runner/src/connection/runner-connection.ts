@@ -318,10 +318,8 @@ export class RunnerConnection {
         "workspace_isolation_git_worktree",
         "worktree_cleanup_v1",
         "mcp_streamable_http",
-        "local_filesystem",
-        "local_git",
-        "local_shell",
-        "local_dev_server",
+        ...(this.#config.restricted_export ? ["restricted_api_export_v1"] :
+          ["local_filesystem", "local_git", "local_shell", "local_dev_server"]),
         "durable_at_least_once",
         "session_snapshots",
         "machine_health",

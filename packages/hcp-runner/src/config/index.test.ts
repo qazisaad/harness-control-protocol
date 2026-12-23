@@ -82,3 +82,13 @@ describe("RunnerConfigSchema", () => {
     );
   });
 });
+
+it("restricts exports to locally selected folders and profiles", () => {
+  const fixed = { runner_id:"export", control_plane_url:"ws://localhost", restricted_export:true,
+    local_capabilities:[], workspaces:[{id:"repo", path:"/repo"}],
+    provider_instances:[{id:"work",driver_kind:"codex",home:"/api-home"}] };
+  assert.ok(RunnerConfigSchema.safeParse(fixed).success);
+  for (const extra of [{workspace_management:{allowed_roots:["/"]}}, {provider_setup:{remote_agents:["codex"]}},
+    {local_capabilities:undefined}, {provider_instances:[]}, {workspaces:[]}])
+    assert.equal(RunnerConfigSchema.safeParse({...fixed,...extra}).success,false);
+});

@@ -453,3 +453,14 @@ test("closing the runner rejects a pending login even when the adapter ignores c
   const result = await pending;
   assert.equal(result.status === "unverified" && result.reason, "probe_failed");
 });
+
+test("restricted exports refuse unbound and subscription starts before spending", async () => {
+  const f = await codex();
+  try {
+    const manager = f.manager(RunnerConfigSchema.parse({...f.config, restricted_export:true, local_capabilities:[]}));
+    const binding = await f.bind(manager);
+    await assert.rejects(manager.startSession(f.start("unbound")), /verified API key/);
+    await assert.rejects(manager.startSession(f.start("personal", binding)), /verified API key/);
+    assert.equal(await f.prompts(),0);
+  } finally { await f.cleanup(); }
+});

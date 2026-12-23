@@ -1033,6 +1033,8 @@ export class HarnessSessionManager {
 
   async #requireStartAuthentication(payload: HcpSessionStartPayload): Promise<void> {
     const binding = payload.required_authentication;
+    if (this.#config.restricted_export && binding?.method !== "api_key")
+      throw new ProviderAuthenticationError("unverified", "This export requires a verified API key.");
     if (!binding) return;
     this.#requireProvider(payload.provider_instance_id, payload.driver_kind);
     if (binding.provider_instance_id !== payload.provider_instance_id)

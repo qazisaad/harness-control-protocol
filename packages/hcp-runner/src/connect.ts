@@ -23,17 +23,19 @@ export type ConnectOptions = {
   providers?: string[] | undefined;
   pair: boolean;
   openBrowser: boolean;
+  restrictedExport?: true;
 };
 
 export function parseConnectOptions(input: string[], home: string = homedir()): ConnectOptions {
   const { args, connection } = parseConnection(input);
-  if (!args[0]) throw new Error("Usage: hcp-runner connect <control-plane-url> [--config path] [--providers codex,claude,opencode,antigravity] [--pair] [--no-browser]");
+  if (!args[0]) throw new Error("Usage: hcp-runner connect <control-plane-url> [--config path] [--providers codex,claude,opencode,antigravity] [--pair] [--no-browser] [--restricted-export]");
   const controlPlaneUrl = normalizeControlPlaneUrl(args[0]);
   const directory = connectionDirectory(controlPlaneUrl, home, connection);
   const options: ConnectOptions = { ...(connection && {connection}), controlPlaneUrl, connectionDirectory: directory, identityPath: join(home, ".hcp-runner", "identity.json"), configPath: join(directory, "runner.json"), pair: false, openBrowser: true };
   for (let index = 1; index < args.length; index++) {
     const arg = args[index];
     if (arg === "--pair") options.pair = true;
+    else if (arg === "--restricted-export") options.restrictedExport = true;
     else if (arg === "--no-browser") options.openBrowser = false;
     else if (arg === "--config" || arg === "--providers") {
       const value = args[++index];
@@ -124,9 +126,12 @@ export async function connectMachine(options: ConnectOptions, run: (path: string
     const configPath = savedPath ?? options.configPath;
     await mkdir(dirname(configPath), { recursive: true, mode: 0o700 });
     const existing = existsSync(configPath);
+    if (options.restrictedExport && !existing) throw new Error("Create the restricted runner configuration locally before connecting.");
     let config: RunnerConfig;
     if (existing) {
       config = await loadRunnerConfig(configPath);
+      if (options.restrictedExport && !config.restricted_export)
+        throw new Error("The selected configuration is not a restricted export.");
       if (normalizeControlPlaneUrl(config.control_plane_url) !== options.controlPlaneUrl) throw new Error("This config belongs to another control plane. Use its URL or a different --config path.");
       const key = connectionKey(config.runner_id);
       if (key !== options.connection) throw new Error("This config belongs to a different connection.");
@@ -139,7 +144,7 @@ export async function connectMachine(options: ConnectOptions, run: (path: string
         credentials_path: join(dirname(configPath), "credentials.json"), state_path: join(dirname(configPath), "state.json"),
         workspaces: [], workspace_management: { allowed_roots: [parse(homedir()).root] }, provider_instances: [] });
     }
-    const bundled = DISCOVERED_PROVIDERS.filter(({driver}) => !config.provider_instances.some(p => p.driver_kind === driver))
+    const bundled = config.restricted_export ? [] : DISCOVERED_PROVIDERS.filter(({driver}) => !config.provider_instances.some(p => p.driver_kind === driver))
       .map(({driver, displayName}) => ProviderInstanceConfigSchema.parse({ id: `${driver}-local`, driver_kind: driver, display_name: displayName }));
     const candidates = [...config.provider_instances, ...bundled];
     const registry = createDefaultHarnessAdapterRegistry();
@@ -155,7 +160,7 @@ export async function connectMachine(options: ConnectOptions, run: (path: string
     const installed = [...new Set(statuses.filter(status => status.installed).map(status => status.driver_kind))];
     // Discovery belongs to the runner; execution choices belong to the control plane.
     // Keep --providers as an explicit automation override, never an interactive prompt.
-    const selected = options.providers ?? installed;
+    const selected = config.restricted_export ? config.provider_instances.map(p => p.driver_kind) : options.providers ?? installed;
     console.log("Choose which coding agents to use in your control plane after connecting.");
     if (options.providers && selected.some(driver => !installed.includes(driver))) throw new Error("A selected agent is not installed. Install it before connecting.");
     const providers = candidates.filter(p => config.provider_instances.some(saved => saved.id === p.id) || installed.includes(p.driver_kind))
