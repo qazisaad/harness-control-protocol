@@ -23,7 +23,7 @@ export type ProviderDriverStatus = {
   available: boolean;
   status?: HarnessProviderSnapshot["status"];
   /** Display only. Never used to authorize a session. */
-  billingHint?: "subscription" | "api_key" | "cloud_provider";
+  billingHint?: "account_plan" | "subscription" | "api_key" | "cloud_provider";
   authStatus?: NonNullable<HarnessProviderSnapshot["auth"]>["status"];
   version?: string;
   message?: string;

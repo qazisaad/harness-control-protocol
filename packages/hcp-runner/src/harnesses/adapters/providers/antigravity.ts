@@ -251,6 +251,23 @@ export class AntigravityHarnessAdapter implements HarnessAdapter {
     return observeAntigravityAuthentication(input.provider);
   }
 
+  async #billing(provider: ProviderInstanceConfig): Promise<Pick<ProviderDriverStatus, "billingHint">> {
+    if (usesApplicationDefaultCredentials(provider)) return {billingHint: "cloud_provider"};
+    const env = antigravityProcessEnvironment(provider);
+    // The CLI can still report its saved OAuth login when ACP has a separate key.
+    if (env.GEMINI_API_KEY || env.GOOGLE_API_KEY || env.GOOGLE_GENAI_USE_VERTEXAI || env.AGY_ACP_CCPA_PROJECT) return {};
+    const {executable, args} = this.#resolveCommand(provider, ["login", "--status"]);
+    try {
+      const result = await execFileAsync(executable, [...args], {
+        env, timeout: this.#probeTimeoutMs, maxBuffer: 16384,
+      });
+      return antigravityBillingHint(result.stdout, result.stderr);
+    } catch {
+      // Older CLIs lack status support. Never include command output or identity in diagnostics.
+      return {};
+    }
+  }
+
   async probe(provider: ProviderInstanceConfig): Promise<ProviderDriverStatus> {
     const base = {provider_instance_id: provider.id, driver_kind: ANTIGRAVITY_DRIVER_KIND};
     const configuration = configurationProblem(provider);
@@ -265,9 +282,9 @@ export class AntigravityHarnessAdapter implements HarnessAdapter {
         return {...base, ...version, installed: true, available: false, status: "unavailable", models: [],
           message: `Antigravity answered with ACP protocol version ${init.protocolVersion}; this runner supports version ${ACP_PROTOCOL_VERSION}.`};
       }
-      const modelsResult = provider.models.length > 0
+      const [billing, modelsResult] = await Promise.all([this.#billing(provider), provider.models.length > 0
         ? {kind: "ok" as const, models: normalizeProviderModels(provider.models)}
-        : await this.#discoverModels(provider);
+        : this.#discoverModels(provider)]);
       if (modelsResult.kind === "unauthenticated") {
         return {...base, ...version, installed: true, available: false, status: "unauthenticated", authStatus: "unauthenticated",
           ...signInGuidance(provider), models: []};
@@ -282,7 +299,7 @@ export class AntigravityHarnessAdapter implements HarnessAdapter {
         available: true,
         status: "ready",
         authStatus: "authenticated",
-        ...(usesApplicationDefaultCredentials(provider) ? {billingHint: "cloud_provider" as const} : {}),
+        ...billing,
         models: modelsResult.models,
         execution_capabilities: antigravityExecutionCapabilities(agent),
       };
@@ -558,4 +575,10 @@ export function resolveAntigravityModelId(
     if (models.available.has(candidate)) return candidate;
   }
   throw new HarnessAdapterError("antigravity_model_unsupported", `Antigravity does not offer model '${model}'.`);
+}
+
+/** Google OAuth covers both free and paid plans. Never export the email or infer a paid tier. */
+export function antigravityBillingHint(stdout: string, stderr: string) {
+  const status = [stdout, stderr].map(line => line.trim()).filter(Boolean).join("\n");
+  return /^Signed in as \S+ \(Google OAuth\)\.$/.test(status) ? {billingHint: "account_plan" as const} : {};
 }
