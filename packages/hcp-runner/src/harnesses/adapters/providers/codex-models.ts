@@ -100,7 +100,7 @@ export async function codexModels(
       cursor = page.nextCursor ?? undefined;
     } while (cursor);
     // Older app servers may not implement account/read. Never require it for readiness.
-    const billing = await rpc.request("account/read", {refreshToken: false}, {signal, deadlineMs: 1500})
+    const billing = await rpc.request("account/read", {refreshToken: false}, {signal, deadlineMs: 4500})
       .then(codexAccountBilling, () => undefined);
     return {models, billing};
   } finally {
