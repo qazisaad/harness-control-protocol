@@ -10,6 +10,8 @@ HCP connects hosted apps, workflow systems, and local coding-agent harnesses thr
 
 This repository contains the protocol package, runner implementation, MCP attachment layer, local capability engine, mock control plane, sample MCP server, examples, and architecture docs needed to build and test HCP integrations.
 
+See the [0.15.0 upgrade notes](docs/releases/release-0.15.0.md) for restricted API exports.
+
 See the [0.14.0 upgrade notes](docs/releases/release-0.14.0.md) for protected coding accounts.
 
 ## Start here
