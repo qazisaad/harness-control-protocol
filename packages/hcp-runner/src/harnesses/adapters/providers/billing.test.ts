@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {it} from "node:test";
 import {antigravityBillingHint} from "./antigravity.js";
 import {claudeAuthStatus} from "./claude.js";
+import {codexAccountBilling} from "./codex-models.js";
 import {codexBillingHint} from "./codex.js";
 
 it("recognizes Codex status on either stream and drops ambiguous output and key fragments", () => {
@@ -28,4 +29,17 @@ it("distinguishes Google sign-in from paid subscription evidence without publish
   assert.deepEqual(antigravityBillingHint("", login), {billingHint: "account_plan"});
   assert.deepEqual(antigravityBillingHint(login, "key configured"), {});
   assert.deepEqual(antigravityBillingHint("Signed in", ""), {});
+});
+
+it("reports the Codex runtime method without treating usage-based or free accounts as subscriptions", () => {
+  const read = (type: string, planType?: string, requiresOpenaiAuth = true) =>
+    codexAccountBilling({account: {type, planType, email: "private"}, requiresOpenaiAuth});
+  assert.deepEqual(read("chatgpt", "self_serve_business_prolite"), {billingHint: "subscription"});
+  for (const plan of ["free", "self_serve_business_usage_based", "unknown", undefined])
+    assert.deepEqual(read("chatgpt", plan), {billingHint: "account_plan"});
+  assert.deepEqual(read("chatgpt", "plus", false), {});
+  assert.deepEqual(read("apiKey"), {billingHint: "api_key"});
+  assert.deepEqual(read("gcp"), {billingHint: "cloud_provider"});
+  assert.deepEqual(read("amazonBedrock"), {billingHint: "cloud_provider"});
+  assert.deepEqual(read("unrecognized"), {});
 });

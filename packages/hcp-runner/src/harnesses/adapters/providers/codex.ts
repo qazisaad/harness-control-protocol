@@ -214,11 +214,10 @@ export class CodexHarnessAdapter implements HarnessAdapter {
     }
 
     let models: HarnessModel[];
+    let billing: Pick<ProviderDriverStatus, "billingHint"> | undefined;
     try {
-      models =
-        provider.models.length > 0
-          ? normalizeProviderModels(provider.models)
-          : await codexModels(provider, this.#modelDiscoveryTimeoutMs);
+      if (provider.models.length > 0) models = normalizeProviderModels(provider.models);
+      else ({models, billing} = await codexModels(provider, this.#modelDiscoveryTimeoutMs));
     } catch (error: unknown) {
       return {
         provider_instance_id: provider.id,
@@ -243,7 +242,7 @@ export class CodexHarnessAdapter implements HarnessAdapter {
       status: "ready",
       ...(version ? { version } : {}),
       authStatus: "authenticated",
-      ...codexBillingHint(authResult.stdout, authResult.stderr),
+      ...(billing ?? codexBillingHint(authResult.stdout, authResult.stderr)),
       models,
     };
   }
