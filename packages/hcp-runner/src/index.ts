@@ -14,6 +14,7 @@ import { loadRunnerConfig } from "./config/index.js";
 import { RunnerConnection } from "./connection/index.js";
 import { HarnessSessionManager } from "./harnesses/index.js";
 import { consoleLogger } from "./logs/index.js";
+import {forwardDev, launchContainer} from "./team.js";
 import { setupMachine } from "./setup.js";
 import { connectMachine, parseConnectOptions } from "./connect.js";
 import { runProvidersCommand } from "./provider-setup/cli.js";
@@ -48,6 +49,23 @@ type PairOptions = {
 
 export async function main(argv: string[] = process.argv.slice(2), home: string = homedir()): Promise<number> {
   const command: string | undefined = argv[0];
+
+  if (command === "team") {
+    try {
+      const [, endpoint, flag, key, mode] = argv;
+      if (!endpoint || flag !== "--connection" || !key || argv.length > 5 ||
+          !["--docker","--isolated","--inside-container"].includes(mode ?? ""))
+        throw new Error("Usage: hcp-runner team <url> --connection <key> --docker|--isolated");
+      const options = parseConnectOptions([endpoint,flag,key,"--restricted-export","--no-browser"], home);
+      if (mode === "--docker") return await launchContainer(options, RUNNER_VERSION);
+      const url = new URL(options.controlPlaneUrl);
+      const bridge = mode === "--inside-container" && ["localhost","127.0.0.1","[::1]"].includes(url.hostname)
+        ? await forwardDev(url) : undefined;
+      try {
+        return await connectMachine({...options, team:true}, (path, directory) => runMachine(path, directory, home));
+      } finally { bridge?.close(); }
+    } catch (error) { console.error(error instanceof Error ? error.message : String(error)); return 1; }
+  }
 
   if (command === "setup") {
     try { return await setupMachine(argv.slice(1), home, RUNNER_VERSION, (path, directory) => runMachine(path, directory, home)); }
@@ -170,7 +188,7 @@ export async function main(argv: string[] = process.argv.slice(2), home: string 
     return runControlPlaneCheck(argv.slice(1));
   }
 
-  console.log("Usage: hcp-runner <version|setup|connect|pair|run|service|update|providers|check-control-plane>");
+  console.log("Usage: hcp-runner <version|setup|team|connect|pair|run|service|update|providers|check-control-plane>");
   return command ? 1 : 0;
 }
 

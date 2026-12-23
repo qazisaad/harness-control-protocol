@@ -1,3 +1,4 @@
+import {teamConfig} from "./team.js";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { link, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -24,6 +25,7 @@ export type ConnectOptions = {
   pair: boolean;
   openBrowser: boolean;
   restrictedExport?: true;
+  team?: true;
 };
 
 export function parseConnectOptions(input: string[], home: string = homedir()): ConnectOptions {
@@ -125,6 +127,14 @@ export async function connectMachine(options: ConnectOptions, run: (path: string
     }
     const configPath = savedPath ?? options.configPath;
     await mkdir(dirname(configPath), { recursive: true, mode: 0o700 });
+    if (options.team) {
+      if (configPath !== defaultPath) throw new Error("Manage custom exports from their existing configuration.");
+      const previous = existsSync(configPath) ? await loadRunnerConfig(configPath) : undefined;
+      if (!previous && existsSync(options.identityPath))
+        throw new Error("This installation is already paired. Use Docker or a separate isolated environment.");
+      const config = await teamConfig(options, previous);
+      await saveJson(configPath, config);
+    }
     const existing = existsSync(configPath);
     if (options.restrictedExport && !existing) throw new Error("Create the restricted runner configuration locally before connecting.");
     let config: RunnerConfig;
@@ -181,7 +191,7 @@ export async function connectMachine(options: ConnectOptions, run: (path: string
       }
     }
     if (needsPairing) {
-      console.log("Approve this computer in your browser. No folder is added automatically. Use your control plane to register existing folders.");
+      console.log(config.restricted_export ? "Approve this team runner in your browser." : "Approve this computer in your browser. No folder is added automatically. Use your control plane to register existing folders.");
       const pairing = await pairWithReferenceControlPlane({ controlPlaneUrl: config.control_plane_url, runnerId: config.runner_id, hostId: config.host_id ?? config.runner_id, signal: setupAbort.signal,
         onPairingCode: async code => {
           console.log(`Approval link: ${code.pairing_url}\nFallback pairing code: ${code.pairing_code}`);

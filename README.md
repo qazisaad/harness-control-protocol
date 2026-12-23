@@ -5,6 +5,7 @@
 [![Protocol](https://img.shields.io/badge/protocol-hcp.v0-orange.svg)](packages/hcp-protocol)
 
 Open-source protocol and local runner for connecting hosted harnesses to local developer tools.
+See [team setup](docs/releases/release-0.15.2.md) to connect a separate Docker or dedicated runner with organization API keys.
 
 HCP connects hosted apps, workflow systems, and local coding-agent harnesses through an outbound WebSocket connection. The control plane can start sessions, send turns, attach short-lived MCP servers, and receive normalized runtime events without requiring inbound network access to the user's machine.
 
