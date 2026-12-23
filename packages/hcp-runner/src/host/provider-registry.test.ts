@@ -292,3 +292,14 @@ describe("ProviderInstanceRegistry", () => {
     ]);
   });
 });
+
+it("reports only the authenticated profile's method, without upgrading it to a binding", () => {
+  const driver = {provider_instance_id: "provider-ready", driver_kind: "example-driver", installed: true,
+    available: true, models: [], authStatus: "authenticated" as const, billingHint: "subscription" as const};
+  const registry = ProviderInstanceRegistry.fromConfig(config, [driver]);
+  const ready = registry.snapshot().providers.find(p => p.provider_instance_id === driver.provider_instance_id)!;
+  assert.deepEqual(ready.auth, {status: "authenticated", type: "subscription"});
+  assert.equal(ready.authentication, undefined);
+  const offline = ProviderInstanceRegistry.fromConfig(config, [{...driver, available: false}]);
+  assert.equal(offline.snapshot().providers[0]?.auth?.type, undefined);
+});

@@ -66,3 +66,9 @@ Two Codex instances must not share a home folder, an alias of it, or one `auth.j
 - A change is noticed at the next probe. A login that changed and changed back between two probes keeps its generation, because the proved login is the same.
 - A profile that is removed and added again under the same ID gets a new generation only if the runner started once without it.
 - Once a runner has stored a binding, runners from before this feature refuse its state file. Without protected use, or opted-in snapshots, the file keeps its earlier shape.
+
+## Displaying a profile's billing method
+
+On a ready profile, the runner can report a display hint in the existing `auth.type` field. Codex login status can indicate ChatGPT or an API key. Claude Code can report a known subscription plan, an API key or a cloud provider. Antigravity configured for application default credentials reports a cloud provider. Ordinary Google sign-in and unsupported profiles leave the method unknown.
+
+These are sign-in methods, not invoices. Prefer a current observed binding when present. Never use a hint to identify the payer, establish ownership, approve a profile, or construct a required authentication binding. Refresh the profile after switching accounts. The hint contains no raw login output or account identifier.

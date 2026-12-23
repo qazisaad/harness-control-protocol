@@ -243,6 +243,7 @@ export class CodexHarnessAdapter implements HarnessAdapter {
       status: "ready",
       ...(version ? { version } : {}),
       authStatus: "authenticated",
+      ...codexBillingHint(authResult.stdout, authResult.stderr),
       models,
     };
   }
@@ -440,4 +441,13 @@ function codexHomeEnvironment(provider: ProviderInstanceConfig): Record<string, 
 }
 function codexLaunchArgs(provider: ProviderInstanceConfig): string[] {
   return provider.launch_args;
+}
+
+
+/** Codex writes login status to stderr on some releases. Never forward key fragments. */
+export function codexBillingHint(stdout: string, stderr: string) {
+  const status = [stdout, stderr].map(line => line.trim()).filter(Boolean).join("\n");
+  if (/^Logged in (?:using|with) ChatGPT$/i.test(status)) return {billingHint: "subscription"} as const;
+  if (/^Logged in (?:using|with) (?:an )?API key(?:[^\r\n]*)$/i.test(status)) return {billingHint: "api_key"} as const;
+  return {};
 }

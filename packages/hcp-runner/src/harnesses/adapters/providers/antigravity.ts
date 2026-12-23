@@ -282,6 +282,7 @@ export class AntigravityHarnessAdapter implements HarnessAdapter {
         available: true,
         status: "ready",
         authStatus: "authenticated",
+        ...(usesApplicationDefaultCredentials(provider) ? {billingHint: "cloud_provider" as const} : {}),
         models: modelsResult.models,
         execution_capabilities: antigravityExecutionCapabilities(agent),
       };

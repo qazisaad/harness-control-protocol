@@ -171,10 +171,8 @@ export class ClaudeHarnessAdapter implements HarnessAdapter {
         models: normalizeProviderModels(provider.models),
       };
     }
-    if (
-      authResult.exitCode !== 0 ||
-      claudeAuthStatus(authResult.stdout) === false
-    ) {
+    const account = claudeAuthStatus(authResult.stdout);
+    if (authResult.exitCode !== 0 || account?.loggedIn === false) {
       return {
         provider_instance_id: provider.id,
         driver_kind: "claude",
@@ -209,6 +207,7 @@ export class ClaudeHarnessAdapter implements HarnessAdapter {
       status: "ready",
       ...(version ? { version } : {}),
       authStatus: "authenticated",
+      ...(account?.billingHint ? {billingHint: account.billingHint} : {}),
       models,
       ...(catalogUnavailable ? {message: "Claude Code is authenticated; its native model catalog is unavailable."} : {}),
     };
@@ -360,7 +359,7 @@ function claudeHomeEnvironment(provider: ProviderInstanceConfig): Record<string,
 function claudeLaunchArgs(provider: ProviderInstanceConfig): string[] {
   return provider.launch_args;
 }
-function claudeAuthStatus(stdout: string): boolean | undefined {
+export function claudeAuthStatus(stdout: string): {loggedIn: boolean; billingHint?: ProviderDriverStatus["billingHint"]} | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(stdout);
@@ -373,7 +372,19 @@ function claudeAuthStatus(stdout: string): boolean | undefined {
   if (!isJsonObject(parsed) || typeof parsed["loggedIn"] !== "boolean") {
     return undefined;
   }
-  return parsed["loggedIn"];
+  if (!parsed["loggedIn"]) return {loggedIn: false};
+  switch (parsed["apiProvider"]) {
+    case "bedrock":
+    case "vertex":
+    case "foundry":
+      return {loggedIn: true, billingHint: "cloud_provider"};
+    case "firstParty":
+      if (parsed["authMethod"] === "api_key") return {loggedIn: true, billingHint: "api_key"};
+      if (parsed["authMethod"] === "claude.ai" && typeof parsed["subscriptionType"] === "string"
+          && /^(pro|max|team|enterprise|ultra)$/i.test(parsed["subscriptionType"]))
+        return {loggedIn: true, billingHint: "subscription"};
+  }
+  return {loggedIn: true};
 }
 
 function isJsonObject(value: unknown): value is Record<string, unknown> {

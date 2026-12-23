@@ -22,6 +22,8 @@ export type ProviderDriverStatus = {
   installed: boolean;
   available: boolean;
   status?: HarnessProviderSnapshot["status"];
+  /** Display only. Never used to authorize a session. */
+  billingHint?: "subscription" | "api_key" | "cloud_provider";
   authStatus?: NonNullable<HarnessProviderSnapshot["auth"]>["status"];
   version?: string;
   message?: string;
@@ -140,6 +142,7 @@ const DRIVER_VENDORS: Record<string, string> = {
       continuation_group_key: computeContinuationGroupKey(provider),
       auth: {
         status: driver?.authStatus ?? (status === "unauthenticated" ? "unauthenticated" : "unknown"),
+        ...(available && status === "ready" && driver?.authStatus === "authenticated" && driver.billingHint ? {type: driver.billingHint} : {}),
         ...(status === "unauthenticated" && driver?.loginCommand ? { login_command: driver.loginCommand } : {}),
       },
       models: provider.models.length > 0 ? normalizeHarnessModels(provider.models) : driver?.models ?? [],
