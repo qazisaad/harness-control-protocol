@@ -43,6 +43,23 @@ export type LocalActionDispatchOutcome =
       events: HcpHarnessEventPayload[];
     };
 
+/** Whether running the action twice could differ from running it once. Reads are simply repeated. */
+export function localActionHasEffect(action: LocalActionRequestPayload["action"]): boolean {
+  switch (action) {
+    case "local.filesystem.read":
+    case "local.filesystem.list":
+    case "local.git.status":
+    case "local.git.diff":
+      return false;
+    case "local.filesystem.write":
+    case "local.filesystem.patch":
+    case "local.shell.exec":
+    case "local.dev_server.start":
+    case "local.dev_server.stop":
+      return true;
+  }
+}
+
 export class LocalActionDispatcher {
   readonly #executor: LocalCapabilityExecutor;
   readonly #resolveContext: LocalActionContextResolver;
@@ -87,6 +104,29 @@ export class LocalActionDispatcher {
       `Local action request '${request.request_id}' was already seen with a different payload.`,
     );
     return this.#errorOutcome(request, error, [failedEventFor(request, error)]);
+  }
+
+  /**
+   * The answer for an action whose real result was never saved. It is stored before an action that
+   * can change the machine, so a request repeated after a crash is reported instead of run again.
+   */
+  interruptedOutcome(request: LocalActionRequestPayload): Extract<LocalActionDispatchOutcome, { type: "error" }> {
+    const payload: LocalActionErrorPayload = parseLocalActionErrorPayload({
+      request_id: request.request_id,
+      action: request.action,
+      status: "failed",
+      failed_at: this.#now().toISOString(),
+      attribution: request.attribution,
+      lease: request.lease,
+      error: {
+        code: "local_capability_action_failed",
+        message: "The runner stopped before it saved this action's result. The action may have taken effect; check before repeating it.",
+        retryable: false,
+        details: { outcome: "unknown" },
+      },
+      audit_events: errorAuditEvents([]),
+    });
+    return { type: "error", payload, events: [] };
   }
 
   markSessionActive(sessionId: string): void {

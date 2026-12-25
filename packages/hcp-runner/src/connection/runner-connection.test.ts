@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server as HttpServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -990,6 +990,108 @@ describe("RunnerConnection", () => {
     } finally {
       await secondConnection.close();
       await secondServer.close();
+      await workspace.cleanup();
+    }
+  });
+
+  it("reports an unknown outcome instead of repeating an action the runner crashed in", async () => {
+    const workspace = await createWorkspace();
+    const statePath: string = join(workspace.root, "runner-state.json");
+    const crashedStatePath: string = join(workspace.root, "crashed-state.json");
+    const effects: string = join(workspace.project, "effects.txt");
+    const release: string = join(workspace.project, "release");
+    const sessionStart = createHcpEnvelope("harness.session.start", {
+      ...createSessionStartPayload(workspace.project),
+      local_capability_lease: createLocalCapabilityLease({
+        capabilities: [{
+          id: "shell",
+          scopes: ["workspace"],
+          approval_policy: "full_access",
+          command_policy: {
+            allowed_executables: [process.execPath],
+            argv_patterns: ["^-e "],
+            cwd_policy: "selected_workspace_only",
+            env_policy: "minimal",
+            allow_shell: false,
+            timeout_seconds: 20,
+            network_policy: "inherit",
+          },
+        }],
+      }),
+    });
+    const { input: _input, ...read } = createFilesystemReadRequest(workspace);
+    const shellAction = createHcpEnvelope("local.action.request", {
+      ...read,
+      request_id: "local-shell-1",
+      action: "local.shell.exec",
+      lease: { ...read.lease, capability_id: "shell", scope: "workspace" },
+      approval: {
+        status: "approved", request_id: "approval-1", action_hash: "sha256:test", decision: "accept",
+        actor_id: "user-1", approved_at: "2026-01-01T00:00:01.000Z",
+      },
+      output_limits: { stdout_bytes: 1024, stderr_bytes: 1024 },
+      cancellation: { cancellable: true, timeout_ms: 20_000 },
+      input: {
+        executable: process.execPath,
+        // Takes effect at once, then stays unfinished until the test lets it go.
+        argv: ["-e", `const fs = require("node:fs"); fs.appendFileSync(${JSON.stringify(effects)}, "ran\\n");
+          const timer = setInterval(() => { if (fs.existsSync(${JSON.stringify(release)})) clearInterval(timer); }, 10);`],
+        cwd: workspace.project,
+        use_shell: false,
+      },
+    } as LocalActionRequestPayload);
+    const connect = async (path: string) => {
+      const server = await startServer(async (socket: WebSocket, messages: HcpMessage[]) => {
+        await waitForMessage(messages, "host.hello");
+        socket.send(JSON.stringify(createHcpEnvelope("host.accepted", { protocol_version: HCP_VERSION, heartbeat_interval_seconds: 60 })));
+        socket.send(JSON.stringify(sessionStart));
+        await waitFor(messages, (message): message is Extract<HcpMessage, { type: "hcp.command.ack" }> =>
+          message.type === "hcp.command.ack" && message.payload.command_id === sessionStart.id);
+        socket.send(JSON.stringify(shellAction));
+      });
+      const config: RunnerConfig = { ...createConfigBase(workspace.root), control_plane_url: server.url };
+      const connection = new RunnerConnection({
+        config,
+        runnerVersion: "0.0.0-test",
+        harnessSessions: new HarnessSessionManager(config, { stateStore: new JsonRunnerStateStore(path) }),
+      });
+      await connection.connect();
+      return { server, connection };
+    };
+
+    const first = await connect(statePath);
+    try {
+      const deadline = Date.now() + 10_000;
+      while (await readFile(effects, "utf8").catch(() => "") !== "ran\n") {
+        assert.ok(Date.now() < deadline, "The first runner never started the action.");
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      // What a runner killed at this moment leaves on disk.
+      await copyFile(statePath, crashedStatePath);
+      await copyFile(`${statePath}.journal`, `${crashedStatePath}.journal`);
+      const second = await connect(crashedStatePath);
+      try {
+        const error = await waitForLocalActionError(second.server.messages, "local-shell-1", "local_capability_action_failed");
+        assert.deepEqual(error.payload.error.details, { outcome: "unknown" });
+        assert.equal(error.payload.error.retryable, false);
+        assert.equal(await readFile(effects, "utf8"), "ran\n");
+      } finally {
+        await second.connection.close();
+        await second.server.close();
+      }
+      // The runner that did not crash still replaces the saved answer with the real result.
+      await writeFile(release, "");
+      const response = await waitForLocalActionResponseCount(first.server.messages, "local-shell-1", 1);
+      assert.equal(response.payload.action, "local.shell.exec");
+    } finally {
+      await writeFile(release, "");
+      await first.connection.close();
+      await first.server.close();
+    }
+    try {
+      const settled = new JsonRunnerStateStore(statePath).getLocalActionReceipt("local-shell-1");
+      assert.equal(settled?.outcome, "response");
+    } finally {
       await workspace.cleanup();
     }
   });

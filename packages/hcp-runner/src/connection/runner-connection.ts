@@ -39,7 +39,7 @@ import { HarnessSessionError, isCommandNotApplied, HarnessSessionManager, type H
 import { ProviderInstanceRegistry, type ProviderDriverStatus } from "../host/provider-registry.js";
 import { MachineHealthReporter, MachineHealthSampler } from "../host/machine-health.js";
 import { withWorkspaceGit } from "../workspaces/git.js";
-import { LocalActionDispatcher, type LocalActionDispatchOutcome } from "../local-actions/dispatcher.js";
+import { LocalActionDispatcher, localActionHasEffect, type LocalActionDispatchOutcome } from "../local-actions/dispatcher.js";
 import { LocalCapabilityExecutor } from "../local-actions/executors.js";
 import type {
   PersistedCommandReceipt,
@@ -744,6 +744,17 @@ export class RunnerConnection {
       }
       this.#sendLocalActionRecord(mismatchRecord);
       return;
+    }
+
+    if (localActionHasEffect(envelope.payload.action)) {
+      // Saved first and replaced by the real result below; only a crash in between leaves it as the answer.
+      this.#stateStore.setLocalActionReceipt(requestId, {
+        payloadHash,
+        requestPayload: envelope.payload,
+        outcome: "error",
+        settledAt: new Date().toISOString(),
+        payload: this.#localActionDispatcher.interruptedOutcome(envelope.payload).payload,
+      });
     }
 
     let settleLocalAction: (record: SettledLocalActionRecord) => void;

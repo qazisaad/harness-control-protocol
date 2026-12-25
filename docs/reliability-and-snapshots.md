@@ -16,6 +16,8 @@ Control plane sends harness.turn.send
 
 If the same command ID and payload arrive again within the receipt retention window, the runner returns `duplicate: true` without executing it again. A reused command ID with a different payload is rejected. Settled command and local-action receipts are retained for at least 24 hours by the default store.
 
+A local action that can change the machine (file write or patch, shell, dev server) also has a receipt saved before it runs. If the runner stops before it saves the result, a repeated request returns `local.action.error` with `error.details.outcome: "unknown"` and `retryable: false`. The action may have taken effect, so the runner never runs that request ID again within the retention window. Reads are repeated instead. A control plane that wants to try again must check the machine and send a new request ID.
+
 ## Cursor Ownership
 
 Cursor direction is explicit:
