@@ -1,6 +1,6 @@
 # Local servers
 
-Status: **Slice 1 (servers and tool calls) is built, not released. Slice 2 (events) is not built.** Date: 2026-12-25, last changed 2026-12-26.
+Status: **Slice 1 (servers and tool calls) and slice 2 (events) are built, not released.** Date: 2026-12-25, last changed 2026-12-26.
 
 How to use what exists: [local servers](../../../local-servers.md).
 
@@ -69,7 +69,7 @@ class LocalServerConfig(BaseModel):          # runner config: local_servers
     env: dict[str, str] = {}                 # never reported to the app
     cwd: str | None = None                   # default: a private folder for this server
     allowed_tools: list[str] | None = None   # None means all
-    allowed_events: list[str] = []           # slice 2; none unless the owner lists them
+    allowed_events: list[str] = []           # none unless the owner lists them
 ```
 
 The owner edits this configuration and restarts the runner to apply it. Removing a server is how they stop it. Signing in is described under [Sign-in](#sign-in).
@@ -236,17 +236,21 @@ A subscription that is not rejected is active whenever its server is `ready`. Th
 ### Events
 
 1. The app always sends the full set, on every connection and after each change. The latest set wins. The runner saves it, so it stays active while the connection sleeps and after a restart.
-2. A `subscription_id` never changes meaning. A different event, argument or account needs a new ID.
+2. A `subscription_id` never changes meaning. A different event, argument or account needs a new ID. A known ID with other content refuses the whole message, and the earlier set stays. A subscription for a server that is not on the computer is not saved and not listed as rejected: the app sees that the server is missing.
 3. An event is on disk before it is sent. It is deleted only after `events_committed`.
-4. **The runner saves the server's cursor with the event, in one write.** After a restart of the server or the runner it continues from that cursor. The cursor never runs ahead of the saved events; it may be one behind, and the repeated event is removed as a duplicate. A cursor that moves without an event is saved at most once a minute. Cursors stay on the computer.
+4. **The runner saves the server's cursor with the event, in one write.** After a restart of the server or the runner it continues from that cursor. The cursor never runs ahead of the saved events; it may be one page behind, because all events of a page share one cursor. The runner removes the repeated ones by `event_id`, up to 1000 since the saved cursor; the app removes any beyond that. A cursor that moves without an event is saved at most once a minute. Cursors stay on the computer.
 5. At most one `events` message is unconfirmed at a time, with at most 50 items. After a reconnect the runner sends everything not confirmed, in order. Apps remove duplicates by `subscription_id` and `event_id`.
 6. Removing a subscription drops its unsent events and its cursor. An app confirms and drops events for a subscription it no longer has. That never closes the connection.
 7. When the outbox is full, the runner stops reading from the servers and continues from the saved cursor when there is room. Only an event type that cannot resume loses events; the runner records one `outbox_full` gap for them.
 8. Some event types cannot resume: their cursor is `null`. They lose what happens while the server or runner is down. The runner records one `source_gap` when it subscribes to them again.
-9. A subscription the server refuses is listed in `rejected_subscriptions` with the reason. The runner tries it again with the same waits as a stopped server.
-10. When the outbox has items and the connection sleeps, the runner opens it. It waits up to one second to batch. Existing reconnect backoff applies.
+9. A subscription the server refuses is listed in `rejected_subscriptions` with the reason. The runner tries it again with the same waits as a stopped server. The list is empty while the server is not `ready`. The library repeats a check that fails inside the server by itself and does not report it, so that is not listed.
+10. When the outbox has items and the connection sleeps, the runner opens it. It waits up to one second to batch. Existing reconnect backoff applies. It does so only if the app opted in to events on its last connection.
 11. The connection does not go to sleep while a call runs or an `events` message is unconfirmed.
 12. An app may delay a confirmation. The delay must not hold back heartbeats, calls or coding messages in either direction.
+13. A confirmation covers at most what was sent on this connection.
+14. An `event_id` that is empty or over 512 characters is replaced by its hash, and an unreadable time by the time of arrival.
+15. MCP has no notice for a changed list of events. The runner reads the list at each server start, after a refused subscription and once a minute, so events in a new form can be delivered under the old revision for up to a minute.
+16. A gap may stand slightly before events that were already on their way.
 
 ### MCP library and events
 
@@ -260,7 +264,7 @@ A subscription that is not rejected is active whenever its server is `ready`. Th
 
 ### Saved state
 
-- Pairing with a new credential clears receipts, subscriptions with their cursors, and the outbox, and creates a new `state_id`. A lost state file does the same.
+- Pairing with a new credential clears receipts, subscriptions with their cursors, and the outbox, and creates a new `state_id`. A lost state file does the same. No gap is recorded for it: the new `state_id` tells the app that events may be missing.
 - Nothing recorded for one app connection is ever sent to another.
 
 ### Keeping servers running
@@ -324,6 +328,7 @@ The runner compares the `account_id` in the call or subscription with the accoun
 - The runner listens with `subscriptions/listen` on MCP `2026-07-28` and `resources/subscribe` on older versions. It reads the resource after every server start and again right before every call, so a switch the server has not announced is caught too.
 - Only a "resource not found" answer (`-32602`, or `-32002` on older versions) means that the server has no status resource. After any other read error the server is `failed`, not "without account".
 - The app decides which account is accepted. The runner only compares, and never picks or switches an account.
+- A cursor belongs to the account it was made for. The server must refuse it while another account is signed in; the runner cannot see whose events a server returns.
 - Events recorded before the change belong to the old account and are still delivered.
 - A server without this resource is `ready` once connected and has no `account`. A switch then cannot be detected, and apps must say so.
 - A switch in the same instant as a call cannot be ruled out.
@@ -339,7 +344,7 @@ The runner compares the `account_id` in the call or subscription with the accoun
 | Subscriptions of one app | 200 | the message is refused |
 | One event | 256 KiB | gap |
 | One `events` message | 50 items and 512 KiB | the rest waits for the next one |
-| Outbox | 16 MiB | reading pauses; a gap only for event types that cannot resume |
+| Outbox | 16 MiB; gaps may go slightly over it | reading pauses; a gap only for event types that cannot resume |
 
 The saved limits are small because folding the journal rewrites the whole state file.
 
@@ -390,11 +395,13 @@ An older runner refuses a state file that uses the new sections. That is the exi
    4. Build the slice. The reference control plane lists a server, calls a tool and shows its outcome.
 
    Tests: kill the runner between steps 3 and 4 of a call; then resend it after `not_after`, after an account change and while the server is starting, and get `unknown` each time. Drop the connection before the result, resend while the call runs, cancel before the call arrives and while it runs, change a tool, every row of the account table, an old server that exits on the version check, never two processes, a server that keeps crashing, sign-in and sign-out, large result, new pairing.
-2. **Events.** Tests: event while asleep, crash before send, crash before confirmation, events during a runner restart with and without a cursor, a poll-only server, a refused subscription, full outbox, 300 waiting events, lost state file, subscription removed while asleep, a confirmation held back while calls and heartbeats continue.
+2. **Events. Built.** Tests: event while asleep, crash before send, crash before confirmation, events during a runner restart with and without a cursor, a poll-only server, a refused subscription, full outbox, 300 waiting events, lost state file, subscription removed while asleep, a confirmation held back while calls and heartbeats continue.
 
 Each slice is done only when its tests pass with the packaged runner, and one real computer has gone through sleep, network loss and restart.
 
 State of slice 1: all tests pass, also with the packaged runner. A silent network loss, a frozen and resumed runner, a killed runner and an app restart are automated in `apps/reference-control-plane/src/local-servers.test.ts`. A real computer that sleeps, and a real chat account, are still open.
+
+State of slice 2: each test above exists. Those with real processes are in `apps/reference-control-plane/src/local-events.test.ts`; full outbox, poll-only server, a held-back confirmation and removal while asleep are tested inside the runner, in `src/local-servers/events.test.ts` and `src/connection/local-servers.test.ts`. A real computer that sleeps, and a real chat account, are still open.
 
 ## New machinery
 

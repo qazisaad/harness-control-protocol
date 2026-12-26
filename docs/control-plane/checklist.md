@@ -39,6 +39,7 @@ HCP is a protocol and a runner, not a hosted service. Everything below is your a
 | Store events and the replay cursor in the same transaction, and pass only that stored cursor to `accept` | Same doc; restart your server mid-turn and check that no events are lost or duplicated |
 | Recover from `gap`, `conflict` and `host.replay.unavailable` with a snapshot | Same doc |
 | If you call [local servers](../local-servers.md): save each call before sending it, resend only to the same `state_id`, and never repeat an `unknown` call | Stop your app and the runner during a call; the call runs once and ends with one outcome |
+| If you receive [events of local servers](../local-servers.md#6-receive-events): store them once by `subscription_id` and `event_id`, then confirm, and show gaps | Stop your app and the runner while events arrive; each event is stored once |
 | Check provider capabilities before offering history, fork, rollback or steering | [Provider support](../native-providers.md) |
 
 ## Before you call it done

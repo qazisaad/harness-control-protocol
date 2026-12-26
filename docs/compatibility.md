@@ -47,6 +47,8 @@ The native Codex/Claude drivers replace the old completion-only CLI paths. Their
 
 The messages `host.local_servers.updated`, `call`, `call_result` and `cancel`, and the optional field `host.accepted.local_servers`, change the generated message schema, so `protocol_schema_sha256` changes. Control planes that pin the digest must update their pin and runner install command together with their runners. A control plane that does not opt in receives none of these messages. Once a runner has `local_servers` configured, earlier runners refuse its state file, so a rollback starts with a new, empty state file. Keep the old one: it holds the outcomes of recent calls. A runner without local servers saves nothing new. See [local servers](local-servers.md).
 
+The messages `host.local_servers.subscribe`, `events` and `events_committed`, the optional field `host.accepted.local_server_events`, and the fields `events` and `rejected_subscriptions` of a local server are part of the same schema change. A control plane receives them only after it opts in to events, separately from local servers. The owner has to list each event in `allowed_events`; none is allowed by default. Subscriptions and waiting events are saved in the same state file, so the rollback rule above holds for them too: events that were not confirmed stay behind in the old file.
+
 A runner now ends a connection on which nothing arrives for two heartbeat intervals although it sent WebSocket pings, and connects again. Control planes must answer WebSocket pings, as every standard WebSocket server does.
 
 ### 0.13.0
