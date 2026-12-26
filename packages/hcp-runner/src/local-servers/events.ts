@@ -146,10 +146,13 @@ export class LocalEventReader {
         }
         if (step.done) return;
         const record = toRecord(step.value), bytes = Buffer.byteLength(JSON.stringify(record));
-        paused = !outbox.fits(bytes);
-        while (!end.aborted && !outbox.fits(bytes)) await outbox.released(end);
+        do {
+          paused = !outbox.fits(bytes);
+          while (!end.aborted && !outbox.fits(bytes)) await outbox.released(end);
+          if (!end.aborted) await this.#confirmAccount(reading);
+          // Another reader may have taken the room meanwhile.
+        } while (!end.aborted && !outbox.fits(bytes));
         paused = reportedWhilePaused = false;
-        if (!end.aborted) await this.#confirmAccount(reading);
         if (end.aborted) break;
         // The library's cursor covers an event only once the next one is asked for.
         outbox.record(id, record, source.cursor);

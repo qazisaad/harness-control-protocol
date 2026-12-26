@@ -608,3 +608,29 @@ test("a local call is not sent to a runner that does not support local servers",
   assert.throws(() => peer.cancelLocalToolCall({call_id: "call_1"}), /does not support local servers/);
   assert.equal(sent.length, before);
 });
+
+test("local events: the full list resolves when it is saved, items pass through, and a confirmation is one plain message", async () => {
+  const sent: HcpMessage[] = [];
+  const peer = new HcpHostConnection({ send: message => { sent.push(message); } });
+  const hello = fixture("host-hello"), events = fixture("local-server-events"), subscribe = fixture("local-server-subscribe");
+  assert.ok(hello.type === "host.hello" && subscribe.type === "host.local_servers.subscribe");
+  peer.receive({...hello, payload: {...hello.payload, capabilities: [...hello.payload.capabilities, "local_servers_v1", "local_server_events_v1"]}});
+  assert.throws(() => peer.commitLocalEvents({through_sequence: 1}), /not connected and accepted/);
+  peer.accept({ protocol_version: "hcp.v0", heartbeat_interval_seconds: 30, local_servers: true, local_server_events: true });
+  const saved = peer.subscribeLocalEvents(subscribe.payload);
+  const command = sent.at(-1)!;
+  assert.deepEqual([command.type, command.payload], ["host.local_servers.subscribe", subscribe.payload]);
+  assert.equal(peer.receive(events).message.type, "host.local_servers.events");
+  const ack = fixture("command-ack");
+  assert.ok(ack.type === "hcp.command.ack");
+  peer.receive({...ack, payload: {...ack.payload, command_id: command.id}});
+  assert.equal((await saved).type, "hcp.command.ack");
+  peer.commitLocalEvents({through_sequence: 10});
+  assert.deepEqual([sent.at(-1)!.type, sent.at(-1)!.payload], ["host.local_servers.events_committed", {through_sequence: 10}]);
+});
+
+test("a subscription is not sent to a runner that does not support events", () => {
+  const {peer, sent} = connected(), before = sent.length;
+  assert.throws(() => peer.subscribeLocalEvents({items: []}), /does not support events/);
+  assert.equal(sent.length, before);
+});

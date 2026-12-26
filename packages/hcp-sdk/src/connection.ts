@@ -7,8 +7,8 @@ import {projectHcpNativeProposalInputsComplete} from "./native-proposal-inputs.j
 import {projectHcpProposedPlansComplete, type ProposedPlanContentOptions} from "./proposed-plans.js";
 import {projectHcpNativePlanObservationsComplete, type NativePlanContentOptions} from "./native-plan-observations.js";
 import {
-  createHcpEnvelope, parseHcpMessage, HcpSessionEventReducer, HcpAccountUsageReducer, HCP_COMMITTED_EVENT_CURSOR_CAPABILITY, HCP_PROVIDER_AUTHENTICATION_CAPABILITY, HCP_LOCAL_SERVERS_CAPABILITY,
-  type HcpMessage, type HcpHostHelloPayload, type HcpHostAcceptedPayload, type HcpHostEventsCommittedPayload,
+  createHcpEnvelope, parseHcpMessage, HcpSessionEventReducer, HcpAccountUsageReducer, HCP_COMMITTED_EVENT_CURSOR_CAPABILITY, HCP_PROVIDER_AUTHENTICATION_CAPABILITY, HCP_LOCAL_SERVERS_CAPABILITY, HCP_LOCAL_SERVER_EVENTS_CAPABILITY,
+  type HcpMessage, type HcpHostHelloPayload, type HcpHostAcceptedPayload, type HcpHostEventsCommittedPayload, type HcpLocalEventsCommittedPayload,
   type HcpEventApplyResult, type HcpSnapshotApplyResult, type HcpCommandNackPayload,
   type HarnessContentReference,
   type HcpConversationResultPayload,
@@ -110,6 +110,15 @@ export class HcpHostConnection {
     return true;
   }
 
+  /**
+   * Confirms local-server events. Call it only after every item up to this sequence is stored; the runner then deletes
+   * them and sends the next ones. It may be called late: only the next events wait for it.
+   */
+  commitLocalEvents(payload: HcpLocalEventsCommittedPayload): void {
+    if (this.#state.kind !== "accepted") throw new Error("Runner is not connected and accepted.");
+    this.transport.send(parseHcpMessage(createHcpEnvelope("host.local_servers.events_committed", payload)));
+  }
+
   receive(input: unknown): ReceiveResult {
     if (this.#state.kind === "closed") throw new Error("Connection is closed.");
     const message = parseHcpMessage(typeof input === "string" ? JSON.parse(input) : input);
@@ -137,6 +146,7 @@ export class HcpHostConnection {
         return { message };
       case "host.capabilities.updated":
       case "host.local_servers.updated":
+      case "host.local_servers.events":
         return { message };
       case "host.replay.unavailable":
         this.#failEventWaiters("reconciliation_required", message.payload.session_id);
@@ -179,6 +189,8 @@ export class HcpHostConnection {
     if ((command.type === "host.local_servers.call" || command.type === "host.local_servers.cancel")
         && !this.#state.hello.capabilities.includes(HCP_LOCAL_SERVERS_CAPABILITY))
       throw new Error("Runner does not support local servers. Update the runner.");
+    if (command.type === "host.local_servers.subscribe" && !this.#state.hello.capabilities.includes(HCP_LOCAL_SERVER_EVENTS_CAPABILITY))
+      throw new Error("Runner does not support events of local servers. Update the runner.");
     options.signal?.throwIfAborted();
     const timeoutMs = options.timeoutMs ?? 30_000;
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) throw new Error("Invalid command timeout.");
@@ -622,6 +634,14 @@ export class HcpHostConnection {
   /** Stops a call, or prevents one that has not arrived. Resolves with the outcome of that call. */
   cancelLocalToolCall(payload: Payload<"host.local_servers.cancel">, command?: CommandOptions, wait?: WaitOptions) {
     return this.send(createCommand({ type: "host.local_servers.cancel", payload }, command), wait);
+  }
+  /**
+   * Sets the full list of wanted events; it replaces the one before. Send it on every connection and after each change.
+   * Resolves when the runner has saved it. Whether each one is active is in `rejected_subscriptions` of the next
+   * `host.local_servers.updated`. Sending the same list again is always safe.
+   */
+  subscribeLocalEvents(payload: Payload<"host.local_servers.subscribe">, command?: CommandOptions, wait?: WaitOptions) {
+    return this.send(createCommand({ type: "host.local_servers.subscribe", payload }, command), wait);
   }
 }
 type Payload<T extends HcpCommandType> = Extract<HcpCommand, { type: T }>["payload"];

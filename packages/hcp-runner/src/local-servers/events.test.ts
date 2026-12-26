@@ -15,7 +15,7 @@ after(() => rmSync(root, {recursive: true, force: true}));
 
 type Control = {status?: unknown; refuse?: string; event_field?: string; silent?: boolean};
 type Happened = {id: string; text?: string; bytes?: number};
-type Setup = {store?: RunnerStateStore; credentialId?: string; directory?: string; allowed_events?: string[]; control?: Control};
+type Setup = {store?: RunnerStateStore; credentialId?: string; directory?: string; allowed_events?: string[]; control?: Control; cursorSaveMs?: number};
 const signedIn = (id: string) => ({state: "ready", account: {id, label: id}});
 
 /** One scripted server. The test is the app: it subscribes, takes items and confirms them. */
@@ -26,7 +26,7 @@ async function running(setup: Setup, body: (host: ReturnType<typeof create>) => 
 }
 
 function create({store = new MemoryRunnerStateStore(), credentialId = "credential", directory = mkdtempSync(join(root, "run-")),
-  allowed_events = ["noted", "polled", "spoken"], control}: Setup) {
+  allowed_events = ["noted", "polled", "spoken"], control, cursorSaveMs = 50}: Setup) {
   const folder = join(directory, "one");
   mkdirSync(folder, {recursive: true});
   const set = (next: Control) => {
@@ -35,7 +35,7 @@ function create({store = new MemoryRunnerStateStore(), credentialId = "credentia
   };
   if (control || !existsSync(join(folder, "control.json"))) set(control ?? {});
   const local = new LocalServers({store, credentialId, directory, runnerVersion: "test", onLog: () => undefined,
-    timing: {minRestartMs: 20, maxRestartMs: 200, eventListMs: 100, cursorSaveMs: 50},
+    timing: {minRestartMs: 20, maxRestartMs: 200, eventListMs: 100, cursorSaveMs},
     servers: [LocalServerConfigSchema.parse({id: "one", label: "one", command: process.execPath, args: [fixture], allowed_events})]});
   const server = () => hcpLocalServersUpdatedPayloadSchema.parse(local.report({events: true})).servers[0]!;
   const until = async (check: () => boolean, what: string) => {
@@ -132,6 +132,25 @@ describe("events of local servers", {concurrency: 3}, () => {
       const {items} = take(local);
       assert.deepEqual(items.map(short), [...ids(20).slice(7), "later"]);
       assert.ok(items.every((item, index) => item.sequence > (items[index - 1]?.sequence ?? last)));
+    });
+  });
+
+  test("the cursor is saved in the same write as an event, not only by the timer", async () => {
+    const path = statePath(), directory = mkdtempSync(join(root, "run-"));
+    let killed: JsonRunnerStateStore | undefined;
+    await running({store: new JsonRunnerStateStore(path), directory, cursorSaveMs: 60_000}, async ({local, ready, subscription, subscribe, happen, until, saved}) => {
+      await ready();
+      await subscribe(subscription("s"));
+      local.onEvent(() => {if (saved().length === 3) killed ??= killedState(path);});
+      for (const [index, id] of ["a", "b", "c"].entries()) {
+        happen({id, text: ""});
+        await until(() => saved().length === index + 1, id);
+      }
+    });
+    await running({store: killed!, directory}, async ({happen, until, saved}) => {
+      happen({id: "d", text: ""});
+      await until(() => saved().includes("d"), "reading continued");
+      assert.deepEqual(saved(), ["a", "b", "c", "d"]);
     });
   });
 

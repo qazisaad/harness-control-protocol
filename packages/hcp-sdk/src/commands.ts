@@ -4,7 +4,7 @@ const commandTypes = [
   "harness.session.start", "harness.session.snapshot.request", "harness.turn.send",
   "harness.turn.cancel", "harness.session.stop", "harness.approval.respond",
   "harness.input.respond", "tool_servers.detach", "local.action.request", "host.workspaces.request", "host.worktree.cleanup.request", "host.providers.setup.request", "host.accounts.read",
-  "host.local_servers.call", "host.local_servers.cancel",
+  "host.local_servers.call", "host.local_servers.cancel", "host.local_servers.subscribe",
   "harness.conversation.request",
 ] as const;
 export type HcpCommandType = typeof commandTypes[number];
