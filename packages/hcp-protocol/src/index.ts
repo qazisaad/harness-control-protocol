@@ -59,6 +59,12 @@ import {harnessRootUsageSnapshotSchema} from "./root-usage.js";
 export * from "./root-usage.js";
 import { z } from "zod";
 
+import {
+  hcpLocalServersUpdatedPayloadSchema, hcpLocalToolCallCancelPayloadSchema, hcpLocalToolCallPayloadSchema, hcpLocalToolCallResultPayloadSchema,
+  type HcpLocalServersUpdatedPayload, type HcpLocalToolCallCancelPayload, type HcpLocalToolCallPayload, type HcpLocalToolCallResultPayload,
+} from "./local-servers.js";
+export * from "./local-servers.js";
+
 export const HCP_VERSION = "hcp.v0" as const;
 export const HCP_METADATA_MAX_ENCODED_BYTES = 16 * 1024;
 export const HCP_PAYLOAD_MAX_ENCODED_BYTES = 1024 * 1024;
@@ -82,6 +88,10 @@ export const HOST_LIFECYCLE_MESSAGE_TYPES = [
   "host.worktree.cleanup.result",
   "host.providers.setup.request",
   "host.providers.setup.result",
+  "host.local_servers.updated",
+  "host.local_servers.call",
+  "host.local_servers.call_result",
+  "host.local_servers.cancel",
 ] as const;
 
 export const CONTROL_PLANE_COMMAND_MESSAGE_TYPES = [
@@ -288,6 +298,11 @@ export type HcpHostAcceptedPayload = {
    * `provider_authentication_binding` capability; omit it to receive none and to spend no identity probes.
    */
   provider_authentication?: true;
+  /**
+   * Opt-in: report local MCP servers and accept calls to their tools. Send it only to a runner whose hello lists
+   * the `local_servers_v1` capability; omit it to receive no local-server messages.
+   */
+  local_servers?: true;
   resume?: HostResumeCursor;
 };
 
@@ -1288,6 +1303,7 @@ export const hcpHostAcceptedPayloadSchema = z
     // Health sampling may spawn a short OS query; the floor keeps it a low-frequency report.
     machine_health_interval_seconds: z.number().int().min(60).max(86_400).optional(),
     provider_authentication: z.literal(true).optional(),
+    local_servers: z.literal(true).optional(),
     resume: hcpHostResumeCursorSchema.optional(),
   })
   .strict();
@@ -3561,6 +3577,10 @@ export const hcpWorktreeCleanupRequestMessageSchema = hcpTypedEnvelopeSchema("ho
 export const hcpWorktreeCleanupResultMessageSchema = hcpTypedEnvelopeSchema("host.worktree.cleanup.result", hcpWorktreeCleanupResultPayloadSchema);
 export const hcpProviderSetupRequestMessageSchema = hcpTypedEnvelopeSchema("host.providers.setup.request", hcpProviderSetupRequestPayloadSchema);
 export const hcpProviderSetupResultMessageSchema = hcpTypedEnvelopeSchema("host.providers.setup.result", hcpProviderSetupResultPayloadSchema);
+export const hcpLocalServersUpdatedMessageSchema = hcpTypedEnvelopeSchema("host.local_servers.updated", hcpLocalServersUpdatedPayloadSchema);
+export const hcpLocalToolCallMessageSchema = hcpTypedEnvelopeSchema("host.local_servers.call", hcpLocalToolCallPayloadSchema);
+export const hcpLocalToolCallResultMessageSchema = hcpTypedEnvelopeSchema("host.local_servers.call_result", hcpLocalToolCallResultPayloadSchema);
+export const hcpLocalToolCallCancelMessageSchema = hcpTypedEnvelopeSchema("host.local_servers.cancel", hcpLocalToolCallCancelPayloadSchema);
 
 export const hcpAccountsReadMessageSchema = hcpTypedEnvelopeSchema("host.accounts.read", hcpAccountsReadPayloadSchema);
 export const hcpAccountsSnapshotMessageSchema = hcpTypedEnvelopeSchema("host.accounts.snapshot", hcpAccountsSnapshotPayloadSchema);
@@ -3577,6 +3597,10 @@ export const hcpMessageSchema = z.discriminatedUnion("type", [
   hcpWorktreeCleanupResultMessageSchema,
   hcpProviderSetupRequestMessageSchema,
   hcpProviderSetupResultMessageSchema,
+  hcpLocalServersUpdatedMessageSchema,
+  hcpLocalToolCallMessageSchema,
+  hcpLocalToolCallResultMessageSchema,
+  hcpLocalToolCallCancelMessageSchema,
   hcpCommandAckMessageSchema,
   hcpCommandNackMessageSchema,
   hcpHostHelloMessageSchema,
@@ -3644,6 +3668,10 @@ export type HcpMessage =
   | HcpEnvelope<"host.worktree.cleanup.result", HcpWorktreeCleanupResultPayload>
   | HcpEnvelope<"host.providers.setup.request", HcpProviderSetupRequestPayload>
   | HcpEnvelope<"host.providers.setup.result", HcpProviderSetupResultPayload>
+  | HcpEnvelope<"host.local_servers.updated", HcpLocalServersUpdatedPayload>
+  | HcpEnvelope<"host.local_servers.call", HcpLocalToolCallPayload>
+  | HcpEnvelope<"host.local_servers.call_result", HcpLocalToolCallResultPayload>
+  | HcpEnvelope<"host.local_servers.cancel", HcpLocalToolCallCancelPayload>
   | HcpCommandAckMessage
   | HcpCommandNackMessage
   | HcpHostHelloMessage

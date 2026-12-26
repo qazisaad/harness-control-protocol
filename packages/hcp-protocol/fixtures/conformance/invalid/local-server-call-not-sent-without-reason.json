@@ -1,0 +1,12 @@
+{
+  "id": "message_local_server_call_not_sent_without_reason",
+  "type": "host.local_servers.call_result",
+  "version": "hcp.v0",
+  "sent_at": "2026-12-26T10:00:00.000Z",
+  "payload": {
+    "call_id": "call_1",
+    "outcome": {
+      "outcome": "not_sent"
+    }
+  }
+}

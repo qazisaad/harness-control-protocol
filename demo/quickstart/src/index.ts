@@ -1208,6 +1208,7 @@ export async function startQuickstartDemo(options: QuickstartDemoOptions = {}): 
 function createRunnerConfig(workspaceRoot: string, controlPlaneUrl: string): RunnerConfig {
   return {
     runner_id: RUNNER_ID,
+    local_servers: [],
     mcp_stdio_profiles: [
       {
         id: SAMPLE_STDIO_PROFILE_ID,

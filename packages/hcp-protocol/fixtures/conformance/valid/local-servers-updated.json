@@ -1,0 +1,45 @@
+{
+  "id": "message_local_servers_updated",
+  "type": "host.local_servers.updated",
+  "version": "hcp.v0",
+  "sent_at": "2026-12-26T10:00:00.000Z",
+  "payload": {
+    "state_id": "state_1",
+    "servers": [
+      {
+        "id": "chat",
+        "label": "My chat",
+        "state": "ready",
+        "account": {
+          "id": "acct_1",
+          "label": "Work"
+        },
+        "tools": [
+          {
+            "name": "send_message",
+            "description": "Send a message to a chat.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "chat": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "chat"
+              ]
+            },
+            "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ]
+      },
+      {
+        "id": "notes",
+        "label": "Notes",
+        "state": "needs_setup",
+        "message": "Run `notes login` on this computer.",
+        "tools": []
+      }
+    ]
+  }
+}

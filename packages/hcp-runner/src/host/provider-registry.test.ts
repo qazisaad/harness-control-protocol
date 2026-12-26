@@ -6,6 +6,7 @@ import { ProviderInstanceRegistry } from "./provider-registry.js";
 
 const config: RunnerConfig = {
   runner_id: "runner-local",
+  local_servers: [],
   mcp_stdio_profiles: [],
   control_plane_url: "ws://localhost:8787/hcp",
   workspaces: [{ id: "workspace-main", path: "/tmp/workspace" }],
@@ -102,6 +103,7 @@ describe("ProviderInstanceRegistry", () => {
   it("advertises stdio profile ids and policy without leaking executable configuration", () => {
     const registry = ProviderInstanceRegistry.fromConfig({
       ...config,
+      local_servers: [],
       mcp_stdio_profiles: [
         {
           id: "sample-tools",

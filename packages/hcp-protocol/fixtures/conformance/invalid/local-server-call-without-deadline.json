@@ -1,0 +1,18 @@
+{
+  "id": "message_local_server_call_without_deadline",
+  "type": "host.local_servers.call",
+  "version": "hcp.v0",
+  "sent_at": "2026-12-26T10:00:00.000Z",
+  "payload": {
+    "call_id": "call_1",
+    "server_id": "chat",
+    "tool": "send_message",
+    "tool_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "account_id": "acct_1",
+    "arguments": {
+      "chat": "family",
+      "text": "Hello"
+    },
+    "timeout_ms": 60000
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "id": "message_local_server_call_unknown",
+  "type": "host.local_servers.call_result",
+  "version": "hcp.v0",
+  "sent_at": "2026-12-26T10:00:00.000Z",
+  "payload": {
+    "call_id": "call_1",
+    "outcome": {
+      "outcome": "unknown",
+      "message": "The runner stopped while this call was running."
+    }
+  }
+}

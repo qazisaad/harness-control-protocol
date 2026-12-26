@@ -1,6 +1,8 @@
 # Local servers
 
-Status: **Frozen for implementation. Not built.** Date: 2026-12-25, corrected after two reviews 2026-12-26.
+Status: **Slice 1 (servers and tool calls) is built, not released. Slice 2 (events) is not built.** Date: 2026-12-25, last changed 2026-12-26.
+
+How to use what exists: [local servers](../../../local-servers.md).
 
 A local server is an MCP server that the runner keeps running on the user's computer, outside any coding session. An app can call its tools and receive its events over the connection the runner already has. The app needs no open port, webhook or tunnel on that computer.
 
@@ -32,16 +34,16 @@ This document is the only owner of the wire contract. Apps link to it instead of
 - Code for one product, such as a chat service. That belongs in the MCP server; see [What a server provides](#what-a-server-provides).
 - Workflow, organization, user, trigger or bot identity in this contract. An app maps its own records to `call_id` and `subscription_id`.
 
-## What exists today
+## What existed before slice 1
 
 | Fact | Owner |
 | --- | --- |
 | Stdio profiles start per coding session and stop with it | `packages/hcp-runner/src/harnesses` |
-| Connect, list, call and close for one stdio server | `mcp/McpStdioProfileClient.ts`, reused here |
+| Connect, list, call and close for one stdio server, for coding sessions | `mcp/McpStdioProfileClient.ts`. Not reused: it uses the library's transport, which starts two processes, and has no change notices |
 | Receipts and events are on disk before the call returns, kept 24 hours | `state/journal.ts`, `state/index.ts` |
 | A sleeping runner wakes only when the app asks | `connection/runner-connection.ts` |
 | No message carries a tool call from the app, or an event without a session | `packages/hcp-protocol` |
-| The runner pins MCP library 2.4.0, which has no Events client. 2.6.0 (2026-12-17) has one, marked experimental | `packages/hcp-runner/package.json`, `@modelcontextprotocol/client/ext/events` |
+| The runner pinned MCP library 2.4.0, which has no Events client. 2.6.0 (2026-12-17) has one, marked experimental | `packages/hcp-runner/package.json`, `@modelcontextprotocol/client/ext/events` |
 
 ## Standards this builds on
 
@@ -60,14 +62,14 @@ This document is the only owner of the wire contract. Apps link to it instead of
 
 ```python
 class LocalServerConfig(BaseModel):          # runner config: local_servers
-    id: str                                  # stable, chosen by the owner
+    id: str                                  # stable, chosen by the owner; up to 64 letters, digits, '.', '_', '-'
     label: str
     command: str
     args: list[str] = []
     env: dict[str, str] = {}                 # never reported to the app
     cwd: str | None = None                   # default: a private folder for this server
     allowed_tools: list[str] | None = None   # None means all
-    allowed_events: list[str] = []           # none unless the owner lists them
+    allowed_events: list[str] = []           # slice 2; none unless the owner lists them
 ```
 
 The owner edits this configuration and restarts the runner to apply it. Removing a server is how they stop it. Signing in is described under [Sign-in](#sign-in).
@@ -89,7 +91,8 @@ LocalServerConfig(
 ## Negotiation
 
 - The runner lists `local_servers_v1` in `host.hello.capabilities`.
-- The app opts in with `host.accepted.local_servers: true`. Without it the runner sends none of the messages below.
+- The app opts in with `host.accepted.local_servers: true`. Without it the runner sends none of the messages below, and refuses calls.
+- `local_servers_v1` covers slice 1 only: the first four messages, without the events fields. Slice 2 gets its own capability and opt-in, so an app never meets a field it did not ask for.
 - The new message types change `protocol_schema_sha256`. Protocol, SDK and runner ship together. An app that has not opted in is unaffected.
 
 ## Messages
@@ -100,9 +103,9 @@ LocalServerConfig(
 | `host.local_servers.call` | app → runner | Call one tool |
 | `host.local_servers.call_result` | runner → app | Its saved outcome |
 | `host.local_servers.cancel` | app → runner | Stop a call, or prevent one that has not arrived yet. Answered with `call_result` |
-| `host.local_servers.subscribe` | app → runner | The full set of wanted events |
-| `host.local_servers.events` | runner → app | Events and gaps, in order |
-| `host.local_servers.events_committed` | app → runner | Everything up to here is stored |
+| `host.local_servers.subscribe` (slice 2) | app → runner | The full set of wanted events |
+| `host.local_servers.events` (slice 2) | runner → app | Events and gaps, in order |
+| `host.local_servers.events_committed` (slice 2) | app → runner | Everything up to here is stored |
 
 ```python
 class LocalServersUpdated(BaseModel):
@@ -116,8 +119,8 @@ class LocalServer(BaseModel):
     message: str | None = None               # why, and what the owner can do; secrets removed
     account: LocalAccount | None = None      # None: the server does not report one now
     tools: list[LocalTool] = []              # last known list, also while not ready
-    events: list[LocalEventType] = []
-    rejected_subscriptions: list[RejectedSubscription] = []
+    events: list[LocalEventType] = []        # slice 2
+    rejected_subscriptions: list[RejectedSubscription] = []   # slice 2
 
 class RejectedSubscription(BaseModel):
     subscription_id: str
@@ -149,7 +152,7 @@ class LocalToolCall(BaseModel):
     account_id: str | None = None            # account lock; None only if the server reports no account
     arguments: dict[str, JsonValue]
     not_after: datetime                      # do not start later than this
-    timeout_ms: int
+    timeout_ms: int                          # at most one hour
 
 class Completed(BaseModel):
     outcome: Literal["completed"]
@@ -216,7 +219,7 @@ A subscription that is not rejected is active whenever its server is `ready`. Th
    - after a runner restart, a receipt that was never replaced is `unknown`.
 
    The same ID with different content is refused. A saved `cancelled` answers any content.
-2. For a new call, check permission, tool revision, account, arguments and `not_after`. A refusal is `not_sent`.
+2. For a new call, check in this order: permission, readiness, tool revision, account, size of the arguments and `not_after`. A refusal is `not_sent`, and is saved too. An unknown server is `not_allowed`. The server checks what the arguments contain; its answer is `completed` with `is_error`.
 3. Save the receipt as `unknown`, then call the server.
 4. Replace the receipt with the real outcome, then send it.
 5. A timeout, a server crash or an MCP protocol error after step 3 is `unknown`. The runner never retries a call.
@@ -252,7 +255,7 @@ A subscription that is not rejected is active whenever its server is `ready`. Th
 - Field mapping: `eventId` → `event_id`, `timestamp` → `occurred_at`, `data` → `data`, `onGap` → `source_gap`.
 - Events need MCP protocol `2026-07-28`, so local servers connect with `versionNegotiation: {mode: "auto"}`. Older servers still work for tools and status.
 
-**One process per server, always.** With the library's own stdio transport, `auto` starts a short-lived second copy of the server to check its version. Two copies can disturb a login that allows one session. The runner therefore uses its own subclass of that transport, which checks inside the one process. If an old server exits on the check, the runner waits for it to end and starts it once more in `legacy` mode.
+**One process per server, always.** With the library's own stdio transport, `auto` starts a short-lived second copy of the server to check its version. Two copies can disturb a login that allows one session. The runner therefore has its own small transport; the library checks any transport but its own inside the one process. If an old server exits on the check, the runner waits for it to end and starts it once more in `legacy` mode.
 
 ### Saved state
 
@@ -264,6 +267,11 @@ A subscription that is not rejected is active whenever its server is `ready`. Th
 - A server that stops is started again without limit, waiting from 1 second up to 5 minutes between tries.
 - It stays `failed` until it is ready again. The app gets a new report only when the state or message changes, so a broken server does not cause repeated traffic.
 - One server failing never affects the connection, coding sessions or other servers.
+- The first wait returns only after the server has worked for one minute, so a server that fails after a few seconds does not restart in a fast loop.
+- A server runs in its own process group and holds a lock file. After a runner is killed, the next runner waits until the old server is gone. Windows has no such lock.
+- A server's own output stays in its private folder on the computer and is never sent, because it can hold a sign-in code.
+- A change while the connection sleeps does not wake it. The app gets the current list when it connects.
+- A dead network link is noticed: the runner sends a WebSocket ping with each heartbeat and reconnects after two intervals without any answer. This holds for the whole connection, not only for local servers.
 - A tool list change updates the report. Saved descriptions are the last known ones, so an app can still show them.
 
 ### Sign-in
@@ -312,12 +320,12 @@ The runner compares the `account_id` in the call or subscription with the accoun
 | none | none | allowed, without protection |
 | none | A | `account_changed`; the app must first accept A |
 
-- The runner listens with `subscriptions/listen` on MCP `2026-07-28` and `resources/subscribe` on older versions, and reads the resource again after every server start.
+- The runner listens with `subscriptions/listen` on MCP `2026-07-28` and `resources/subscribe` on older versions. It reads the resource after every server start and again right before every call, so a switch the server has not announced is caught too.
 - Only a "resource not found" answer (`-32602`, or `-32002` on older versions) means that the server has no status resource. After any other read error the server is `failed`, not "without account".
 - The app decides which account is accepted. The runner only compares, and never picks or switches an account.
 - Events recorded before the change belong to the old account and are still delivered.
 - A server without this resource is `ready` once connected and has no `account`. A switch then cannot be detected, and apps must say so.
-- The check depends on the server reporting a change promptly. A switch in the same instant as a call cannot be ruled out.
+- A switch in the same instant as a call cannot be ruled out.
 
 ### Limits
 
@@ -364,7 +372,7 @@ A second entry point in `apps/sample-mcp-server` imitates a chat service without
 
 | Responsibility | Owner |
 | --- | --- |
-| Process lifetime, status, catalog | new `local-servers` module, using `McpStdioProfileClient` |
+| Process lifetime, status, catalog, calls | `local-servers` module, with its own MCP session and transport |
 | MCP Events | the official library; one mapping to the outbox inside that module |
 | Receipts, subscriptions with cursors, and outbox | existing journaled state store, new sections left out while empty |
 | Waking on an event | `RunnerConnection`, next to the current demand wake |
@@ -373,16 +381,18 @@ An older runner refuses a state file that uses the new sections. That is the exi
 
 ## Slices and acceptance
 
-1. **Servers and tool calls.** In this order:
+1. **Servers and tool calls. Built.** In this order:
    1. Update the MCP library and pass all existing tests.
    2. A short test with the sample chat server and the packaged runner: one process starts, sign-in is reported, and one event survives a restart. This checks the library before anything depends on it.
-   3. Check that one real chat server can also sign in this way.
+   3. Check that one real chat server can also sign in this way. Result, from its source and documentation and not from a live account: [telegram-mcp](https://github.com/chigwell/telegram-mcp) signs in with its own command on the computer, saves its login and offers MCP Events with cursors. It exits when it is not signed in, so it shows as `failed` until the owner has signed in, and it has no status resource, so no account lock.
    4. Build the slice. The reference control plane lists a server, calls a tool and shows its outcome.
 
    Tests: kill the runner between steps 3 and 4 of a call; then resend it after `not_after`, after an account change and while the server is starting, and get `unknown` each time. Drop the connection before the result, resend while the call runs, cancel before the call arrives and while it runs, change a tool, every row of the account table, an old server that exits on the version check, never two processes, a server that keeps crashing, sign-in and sign-out, large result, new pairing.
 2. **Events.** Tests: event while asleep, crash before send, crash before confirmation, events during a runner restart with and without a cursor, a poll-only server, a refused subscription, full outbox, 300 waiting events, lost state file, subscription removed while asleep, a confirmation held back while calls and heartbeats continue.
 
 Each slice is done only when its tests pass with the packaged runner, and one real computer has gone through sleep, network loss and restart.
+
+State of slice 1: all tests pass, also with the packaged runner. A silent network loss, a frozen and resumed runner, a killed runner and an app restart are automated in `apps/reference-control-plane/src/local-servers.test.ts`. A real computer that sleeps, and a real chat account, are still open.
 
 ## New machinery
 

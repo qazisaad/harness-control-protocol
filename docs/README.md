@@ -65,6 +65,7 @@ You don't need everything. Stop at the level your product needs.
 | [MCP stdio and attachments](mcp-stdio-and-cursor.md) | 2 | Attaching MCP tool servers |
 | [MCP input bridge](mcp-elicitation-bridge.md) | 2 | MCP tools that ask the user for input |
 | [MCP detach](mcp-detach.md) | 2 | Removing tools from an idle session |
+| [Local servers](local-servers.md) | 2 | MCP servers the runner keeps running for your app, outside a coding session |
 | [Prompt context](prompt-context.md) | 2 | Passing app context with a turn |
 | [Input files](input-files.md) | 2 | Uploading files into a session |
 | [Reliability and snapshots](reliability-and-snapshots.md) | 3 | Delivery, cursors, replay and snapshots |

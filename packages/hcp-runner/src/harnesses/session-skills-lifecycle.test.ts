@@ -13,7 +13,7 @@ const skills = [{name: "demo-abc12345", files: [{path: "SKILL.md",
   content_base64: Buffer.from("---\nname: demo-abc12345\ndescription: Demo\n---\nBody").toString("base64")}]}];
 
 function config(root: string): RunnerConfig {
-  return {runner_id: "runner-skills-test", mcp_stdio_profiles: [], host_id: "host", control_plane_url: "ws://127.0.0.1:8787",
+  return {runner_id: "runner-skills-test", local_servers: [], mcp_stdio_profiles: [], host_id: "host", control_plane_url: "ws://127.0.0.1:8787",
     state_path: join(root, "state.json"), workspaces: [{id: "repo", path: root}], local_capabilities: [],
     provider_instances: [{id: "mock-provider", driver_kind: "mock", enabled: true, launch_args: [], env: {}, models: [],
       hidden_models: [], model_order: [], favorite_models: [], local_capabilities: []}]};

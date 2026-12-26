@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { readFileSync, realpathSync } from "node:fs";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
@@ -267,9 +268,9 @@ async function runMachine(configPath: string, connectionDir: string, home: strin
     const forced = new Promise<void>(resolve => { forceStop = resolve; });
     void (async () => {
       // A restart must not cancel agent turns mid-flight: keep serving until they finish.
-      if (harnessSessions?.hasActiveWork()) {
+      if (open.hasActiveWork()) {
         consoleLogger.info(`Stopping after the running agent work finishes (up to ${RUNNER_DRAIN_TIMEOUT_MS / 60_000} minutes). Press Ctrl+C again to stop now.`);
-        const outcome = await drainActiveWork({ hasActiveWork: () => harnessSessions!.hasActiveWork(), forced });
+        const outcome = await drainActiveWork({ hasActiveWork: () => open.hasActiveWork(), forced });
         if (outcome !== "idle") consoleLogger.info(outcome === "forced" ? "Stopping now; running agent work is cancelled." : "Agent work is still running after the wait; stopping it now.");
       }
       keepAwake.close();
@@ -299,6 +300,7 @@ async function runMachine(configPath: string, connectionDir: string, home: strin
       runnerVersion: RUNNER_VERSION,
       configPath,
       harnessSessions,
+      localServersDirectory: join(connectionDir, "local-servers"),
       ...(credential ? { connectionTokenProvider: () => requestConnectionAuthorization(config, credential), demandCredential: credential } : {}),
       onLog: (message: string) => consoleLogger.info(message),
     });

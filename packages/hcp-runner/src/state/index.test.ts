@@ -9,6 +9,27 @@ import type { HcpHarnessEventPayload } from "@harness-control/protocol";
 import { JsonRunnerStateStore, MemoryRunnerStateStore } from "./index.js";
 
 describe("JsonRunnerStateStore", () => {
+  it("keeps local call outcomes when old results no longer fit, and forgets both after 24 hours", async () => {
+    const root = await mkdtemp(join(tmpdir(), "hcp-local-calls-"));
+    const path = join(root, "state.json");
+    try {
+      let now = Date.parse("2026-01-01T00:00:00Z");
+      const store = new JsonRunnerStateStore(path, {now: () => new Date(now)});
+      const text = "x".repeat(500 * 1024);
+      for (let index = 0; index < 40; index++, now += 1000)
+        store.saveLocalCall(`call-${index}`, {payloadHash: "hash", outcome: {outcome: "completed", is_error: false, result: {text}}});
+      const reopened = new JsonRunnerStateStore(path, {now: () => new Date(now)});
+      const results = Array.from({length: 40}, (_, index) => {
+        const outcome = reopened.getLocalCall(`call-${index}`)?.outcome;
+        assert.equal(outcome?.outcome, "completed");
+        return outcome.outcome === "completed" && outcome.result !== null;
+      });
+      assert.equal(results.filter(Boolean).length, 32);
+      assert.deepEqual(results, [...results].sort((a, b) => Number(a) - Number(b)), "the oldest results are dropped first");
+      now += 24 * 60 * 60 * 1000;
+      assert.equal(reopened.getLocalCall("call-39"), undefined);
+    } finally {await rm(root, {recursive: true, force: true});}
+  });
   it("startup cleanup cannot discard a pending native root admission when the child inventory is empty", async () => {
     const root = await mkdtemp(join(tmpdir(), "hcp-root-admission-state-"));
     const path = join(root, "state.json");

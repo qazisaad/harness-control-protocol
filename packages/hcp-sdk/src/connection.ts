@@ -7,7 +7,7 @@ import {projectHcpNativeProposalInputsComplete} from "./native-proposal-inputs.j
 import {projectHcpProposedPlansComplete, type ProposedPlanContentOptions} from "./proposed-plans.js";
 import {projectHcpNativePlanObservationsComplete, type NativePlanContentOptions} from "./native-plan-observations.js";
 import {
-  createHcpEnvelope, parseHcpMessage, HcpSessionEventReducer, HcpAccountUsageReducer, HCP_COMMITTED_EVENT_CURSOR_CAPABILITY, HCP_PROVIDER_AUTHENTICATION_CAPABILITY,
+  createHcpEnvelope, parseHcpMessage, HcpSessionEventReducer, HcpAccountUsageReducer, HCP_COMMITTED_EVENT_CURSOR_CAPABILITY, HCP_PROVIDER_AUTHENTICATION_CAPABILITY, HCP_LOCAL_SERVERS_CAPABILITY,
   type HcpMessage, type HcpHostHelloPayload, type HcpHostAcceptedPayload, type HcpHostEventsCommittedPayload,
   type HcpEventApplyResult, type HcpSnapshotApplyResult, type HcpCommandNackPayload,
   type HarnessContentReference,
@@ -136,6 +136,7 @@ export class HcpHostConnection {
         if (message.payload.host_id !== this.#state.hello.host_id) throw new Error("Heartbeat host identity mismatch.");
         return { message };
       case "host.capabilities.updated":
+      case "host.local_servers.updated":
         return { message };
       case "host.replay.unavailable":
         this.#failEventWaiters("reconciliation_required", message.payload.session_id);
@@ -159,6 +160,7 @@ export class HcpHostConnection {
       case "host.workspaces.result":
       case "host.worktree.cleanup.result":
       case "host.providers.setup.result":
+      case "host.local_servers.call_result":
       case "harness.conversation.result":
       case "local.action.response":
       case "local.action.error":
@@ -174,6 +176,9 @@ export class HcpHostConnection {
     if (command.type === "harness.session.start" && command.payload.required_authentication
         && !this.#state.hello.capabilities.includes(HCP_PROVIDER_AUTHENTICATION_CAPABILITY))
       throw new Error("Runner cannot enforce the required provider login. Update the runner; do not send the session without the requirement.");
+    if ((command.type === "host.local_servers.call" || command.type === "host.local_servers.cancel")
+        && !this.#state.hello.capabilities.includes(HCP_LOCAL_SERVERS_CAPABILITY))
+      throw new Error("Runner does not support local servers. Update the runner.");
     options.signal?.throwIfAborted();
     const timeoutMs = options.timeoutMs ?? 30_000;
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) throw new Error("Invalid command timeout.");
@@ -263,6 +268,13 @@ export class HcpHostConnection {
   }
 
   #settle(message: HcpMessage): void {
+    if (message.type === "host.local_servers.call_result") {
+      // One outcome answers both the call and a cancel sent while it ran.
+      for (const pending of [...this.#pending.values()])
+        if ((pending.command.type === "host.local_servers.call" || pending.command.type === "host.local_servers.cancel")
+            && pending.command.payload.call_id === message.payload.call_id) this.#resolve(pending, message);
+      return;
+    }
     let pending: Pending | undefined;
     if (message.type === "hcp.command.ack" || message.type === "hcp.command.nack") {
       pending = this.#pending.get(message.payload.command_id);
@@ -328,7 +340,10 @@ export class HcpHostConnection {
       if (pending && (message.type === "host.workspaces.result" ? pending.command.type !== "host.workspaces.request"
         : pending.command.type !== "harness.session.snapshot.request" || pending.command.payload.session_id !== message.payload.session_id)) return;
     }
-    if (!pending) return;
+    if (pending) this.#resolve(pending, message);
+  }
+
+  #resolve(pending: Pending, message: HcpMessage): void {
     pending.dispose();
     this.#pending.delete(pending.command.id);
     if (message.type === "hcp.command.nack") pending.reject(new HcpCommandRejectedError(message.payload));
@@ -595,6 +610,18 @@ export class HcpHostConnection {
    */
   setupProvider(payload: Payload<"host.providers.setup.request">, command?: CommandOptions, wait?: WaitOptions) {
     return this.send(createCommand({ type: "host.providers.setup.request", payload }, command), { timeoutMs: 15 * 60_000, ...wait });
+  }
+  /**
+   * Calls one tool of a local server. Save `payload` before sending. After a lost connection wait for
+   * `host.local_servers.updated`: with the same `state_id`, resend the same payload to receive the saved outcome,
+   * or cancel it; with another `state_id` the outcome is unknown. The runner never runs one `call_id` twice.
+   */
+  callLocalTool(payload: Payload<"host.local_servers.call">, command?: CommandOptions, wait?: WaitOptions) {
+    return this.send(createCommand({ type: "host.local_servers.call", payload }, command), { timeoutMs: payload.timeout_ms + 30_000, ...wait });
+  }
+  /** Stops a call, or prevents one that has not arrived. Resolves with the outcome of that call. */
+  cancelLocalToolCall(payload: Payload<"host.local_servers.cancel">, command?: CommandOptions, wait?: WaitOptions) {
+    return this.send(createCommand({ type: "host.local_servers.cancel", payload }, command), wait);
   }
 }
 type Payload<T extends HcpCommandType> = Extract<HcpCommand, { type: T }>["payload"];

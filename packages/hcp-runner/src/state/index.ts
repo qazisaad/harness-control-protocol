@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -17,6 +17,7 @@ import {
   hcpProviderSetupResultPayloadSchema, type HcpProviderSetupResultPayload,
   harnessNativeWorkRecordSchema,
   isNativeWorkTerminal,
+  localToolCallOutcomeSchema, type LocalToolCallOutcome,
   harnessNativeGoalRecordSchema,
   harnessApprovalOptionsSchema,
   harnessNativeGoalResultSchema,
@@ -82,6 +83,31 @@ export type PersistedProviderSetupReceipt = {
   result: HcpProviderSetupResultPayload;
 };
 
+/** The one saved answer for a local tool call. It is `unknown` from just before the server is called until it answers. */
+export type PersistedLocalCall = {
+  /** Absent when the call was cancelled before it arrived; that answer holds for any content. */
+  payloadHash?: string | undefined;
+  settledAt: string;
+  outcome: LocalToolCallOutcome;
+  resultBytes: number;
+};
+const persistedLocalCallSchema = z.object({
+  payloadHash: z.string().min(1).optional(),
+  settledAt: z.string().datetime({ offset: true }),
+  outcome: localToolCallOutcomeSchema,
+  resultBytes: z.number().int().nonnegative(),
+}).strict();
+/** Folding the journal rewrites the whole file, so saved results stay small. */
+const MAX_LOCAL_RESULT_BYTES = 16 * 1024 * 1024;
+
+const localServerStateSchema = z.object({
+  state_id: z.string().min(1),
+  /** The app connection the saved calls belong to. */
+  credential_id: z.string().min(1).optional(),
+}).strict();
+type LocalServerState = z.infer<typeof localServerStateSchema>;
+const LOCAL_SERVER_STATE_KEY = "current";
+
 type RunnerStateData = {
   version: 1;
   events: Record<string, HcpHarnessEventPayload[]>;
@@ -92,6 +118,8 @@ type RunnerStateData = {
   nativeConversations: Record<string, NativeConversation>;
   nativeWork: Record<string, NativeWorkState>;
   providerAuthentications: Record<string, ProviderAuthenticationRecord>;
+  localCalls: Record<string, PersistedLocalCall>;
+  localServerState: Record<string, LocalServerState>;
   exitedSessions: Record<string, true>;
 };
 
@@ -290,6 +318,8 @@ const runnerStateDataSchema = z
     nativeConversations: z.record(z.string(), nativeConversationSchema).default({}),
     nativeWork: z.record(z.string(), nativeWorkStateSchema).default({}),
     providerAuthentications: z.record(z.string(), providerAuthenticationRecordSchema).default({}),
+    localCalls: z.record(z.string(), persistedLocalCallSchema).default({}),
+    localServerState: z.record(z.string(), localServerStateSchema).default({}),
     exitedSessions: z.record(z.string(), z.literal(true)).default({}),
   })
   .strict();
@@ -347,6 +377,13 @@ export interface RunnerStateStore {
   providerAuthentication(providerInstanceId: string): ProviderAuthenticationRecord | undefined;
   saveProviderAuthentication(record: ProviderAuthenticationRecord): void;
   deleteProviderAuthentication(providerInstanceId: string): void;
+  /** The identity of the saved local calls. Another app connection never sees them: they are cleared and it gets a new identity. */
+  openLocalServerState(credentialId: string | undefined, options: { create: true }): string;
+  /** Without `create`, a runner that never had a local server saves nothing, so an earlier runner can still read its state. */
+  openLocalServerState(credentialId: string | undefined, options: { create: boolean }): string | undefined;
+  getLocalCall(callId: string): PersistedLocalCall | undefined;
+  /** Durable when it returns. Leaves the earlier answer in place when it throws. */
+  saveLocalCall(callId: string, call: Pick<PersistedLocalCall, "payloadHash" | "outcome">): void;
 }
 
 abstract class BaseRunnerStateStore implements RunnerStateStore {
@@ -363,7 +400,7 @@ abstract class BaseRunnerStateStore implements RunnerStateStore {
   constructor(data: RunnerStateData, options: RunnerStateStoreOptions) {
     this.data = data;
     // External IDs are dictionary keys, including Object.prototype names.
-    for (const key of ["events", "commandReceipts", "localActionReceipts", "providerSetupReceipts", "mcpReviews", "nativeConversations", "nativeWork", "providerAuthentications", "exitedSessions"] as const)
+    for (const key of ["events", "commandReceipts", "localActionReceipts", "providerSetupReceipts", "mcpReviews", "nativeConversations", "nativeWork", "providerAuthentications", "localCalls", "localServerState", "exitedSessions"] as const)
       this.data[key] = Object.assign(Object.create(null), this.data[key]);
     for (const [id, events] of Object.entries(data.events))
       if (events.some(event => event.event_type === "session.exited")) this.data.exitedSessions[id] = true;
@@ -930,10 +967,52 @@ abstract class BaseRunnerStateStore implements RunnerStateStore {
     this.persist([this.#record("providerAuthentications", providerInstanceId)]);
   }
 
+  openLocalServerState(credentialId: string | undefined, options: { create: true }): string;
+  openLocalServerState(credentialId: string | undefined, options: { create: boolean }): string | undefined;
+  openLocalServerState(credentialId: string | undefined, { create }: { create: boolean }): string | undefined {
+    const current = this.data.localServerState[LOCAL_SERVER_STATE_KEY];
+    if (!current && !create) return undefined;
+    if (current && current.credential_id === credentialId) return current.state_id;
+    const cleared = Object.keys(this.data.localCalls);
+    for (const id of cleared) delete this.data.localCalls[id];
+    const state: LocalServerState = {state_id: randomUUID(), ...(credentialId === undefined ? {} : {credential_id: credentialId})};
+    this.data.localServerState[LOCAL_SERVER_STATE_KEY] = state;
+    this.persist([this.#record("localServerState", LOCAL_SERVER_STATE_KEY), ...cleared.map(id => this.#record("localCalls", id))]);
+    return state.state_id;
+  }
+
+  getLocalCall(callId: string): PersistedLocalCall | undefined {
+    this.#pruneExpiredReceipts();
+    return this.data.localCalls[callId];
+  }
+
+  saveLocalCall(callId: string, {payloadHash, outcome}: Pick<PersistedLocalCall, "payloadHash" | "outcome">): void {
+    this.#pruneExpiredReceipts();
+    const resultBytes = outcome.outcome === "completed" && outcome.result ? Buffer.byteLength(JSON.stringify(outcome.result)) : 0;
+    const previous = new Map<string, PersistedLocalCall | undefined>([[callId, this.data.localCalls[callId]]]);
+    this.data.localCalls[callId] = {...(payloadHash === undefined ? {} : {payloadHash}), settledAt: this.#now().toISOString(), outcome, resultBytes};
+    let total = Object.values(this.data.localCalls).reduce((sum, call) => sum + call.resultBytes, 0);
+    if (total > MAX_LOCAL_RESULT_BYTES) {
+      const oldest = Object.entries(this.data.localCalls).filter(([id, call]) => id !== callId && call.resultBytes)
+        .sort(([, a], [, b]) => a.settledAt < b.settledAt ? -1 : 1);
+      for (const [id, call] of oldest) {
+        if (total <= MAX_LOCAL_RESULT_BYTES) break;
+        if (call.outcome.outcome !== "completed") continue;
+        previous.set(id, call);
+        this.data.localCalls[id] = {...call, outcome: {...call.outcome, result: null}, resultBytes: 0};
+        total -= call.resultBytes;
+      }
+    }
+    try {this.persist([...previous.keys()].map(id => this.#record("localCalls", id)));} catch (error) {
+      for (const [id, call] of previous) if (call) this.data.localCalls[id] = call; else delete this.data.localCalls[id];
+      throw error;
+    }
+  }
+
   /** Expiry follows from each stored `settledAt`, so it is repeated on load instead of being stored. */
   #pruneExpiredReceipts(): void {
     const cutoff: number = this.#now().getTime() - this.#receiptRetentionMs;
-    for (const receipts of [this.data.commandReceipts, this.data.localActionReceipts, this.data.providerSetupReceipts])
+    for (const receipts of [this.data.commandReceipts, this.data.localActionReceipts, this.data.providerSetupReceipts, this.data.localCalls])
       for (const [id, receipt] of Object.entries(receipts))
         if (new Date(receipt.settledAt).getTime() < cutoff) delete receipts[id];
   }
@@ -985,6 +1064,8 @@ function emptyRunnerState(): RunnerStateData {
     nativeConversations: {},
     nativeWork: {},
     providerAuthentications: {},
+    localCalls: {},
+    localServerState: {},
     exitedSessions: {},
   };
 }

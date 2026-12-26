@@ -1,0 +1,9 @@
+{
+  "id": "message_local_server_cancel",
+  "type": "host.local_servers.cancel",
+  "version": "hcp.v0",
+  "sent_at": "2026-12-26T10:00:00.000Z",
+  "payload": {
+    "call_id": "call_1"
+  }
+}

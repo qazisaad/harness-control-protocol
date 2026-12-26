@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
+import { HCP_LOCAL_CALL_RECEIPT_MS, type HcpLocalToolCallPayload, type LocalToolCallOutcome } from "@harness-control/protocol";
+
 /**
  * Durable control-plane state: pairing requests, machines (credentials) and one-time
  * connection tokens. Every state change that must happen at most once is a single
@@ -35,6 +37,17 @@ export type IssuedCredential = { machine: Machine; credentialSecret: string; pro
 
 /** A consumed token is bound to the credential generation it was minted for. */
 export type TokenGrant = { machine: Machine; generation: number };
+
+/** One call to a tool on the machine. It is saved before it is sent, and keeps its first outcome. */
+export type LocalCall = {
+  call_id: string;
+  credential_id: string;
+  /** The runner's saved state the call was first sent to. */
+  state_id: string;
+  payload: HcpLocalToolCallPayload;
+  cancel_requested: boolean;
+  outcome: LocalToolCallOutcome | null;
+};
 
 export class StoreRefusal extends Error {
   constructor(readonly status: 400 | 401 | 403 | 404 | 409 | 410, message: string) {
@@ -84,6 +97,15 @@ export class ControlPlaneStore {
         credential_generation INTEGER NOT NULL,
         expires_at INTEGER NOT NULL,
         used_at INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS local_calls (
+        call_id TEXT PRIMARY KEY,
+        credential_id TEXT NOT NULL REFERENCES machines(credential_id),
+        state_id TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        cancel_requested INTEGER NOT NULL DEFAULT 0,
+        outcome TEXT,
+        created_at INTEGER NOT NULL
       );
     `);
   }
@@ -199,8 +221,46 @@ export class ControlPlaneStore {
       FROM machines WHERE owner_user_id = ? ORDER BY created_at`).all(ownerUserId) as Machine[];
   }
 
+  createLocalCall(credentialId: string, stateId: string, payload: HcpLocalToolCallPayload): void {
+    this.#db.prepare(`INSERT INTO local_calls (call_id, credential_id, state_id, payload, created_at) VALUES (?, ?, ?, ?, ?)`)
+      .run(payload.call_id, credentialId, stateId, JSON.stringify(payload), Date.now());
+  }
+
+  localCall(callId: string): LocalCall | undefined {
+    const row = this.#db.prepare(`SELECT * FROM local_calls WHERE call_id = ?`).get(callId);
+    return row && localCallFromRow(row);
+  }
+
+  /** The first outcome wins; a repeated answer changes nothing. */
+  saveLocalOutcome(credentialId: string, callId: string, outcome: LocalToolCallOutcome): void {
+    this.#db.prepare(`UPDATE local_calls SET outcome = ? WHERE call_id = ? AND credential_id = ? AND outcome IS NULL`)
+      .run(JSON.stringify(outcome), callId, credentialId);
+  }
+
+  requestLocalCancel(callId: string): void {
+    this.#db.prepare(`UPDATE local_calls SET cancel_requested = 1 WHERE call_id = ? AND outcome IS NULL`).run(callId);
+  }
+
+  /**
+   * The unanswered calls this runner can still answer. The others are unknown for good: the runner lost its
+   * saved state, was revoked (`stateId` undefined), or no longer has to keep the answer.
+   */
+  reconcileLocalCalls(credentialId: string, stateId: string | undefined): LocalCall[] {
+    const unknown: LocalToolCallOutcome = { outcome: "unknown", message: "The runner no longer has a record of this call." };
+    this.#db.prepare(`UPDATE local_calls SET outcome = ? WHERE credential_id = ? AND outcome IS NULL AND (state_id IS NOT ? OR created_at < ?)`)
+      .run(JSON.stringify(unknown), credentialId, stateId ?? null, Date.now() - HCP_LOCAL_CALL_RECEIPT_MS);
+    return this.#db.prepare(`SELECT * FROM local_calls WHERE credential_id = ? AND outcome IS NULL ORDER BY created_at`).all(credentialId).map(localCallFromRow);
+  }
+
   #machineWithHash(credentialId: string): (Machine & { credential_hash: string }) | undefined {
     return this.#db.prepare(`SELECT credential_id, credential_hash, runner_id, host_id, owner_user_id, credential_generation, revoked_at
       FROM machines WHERE credential_id = ?`).get(credentialId) as (Machine & { credential_hash: string }) | undefined;
   }
+}
+
+function localCallFromRow(row: Record<string, unknown>): LocalCall {
+  const { call_id, credential_id, state_id, payload, cancel_requested, outcome } = row as Record<"call_id" | "credential_id" | "state_id" | "payload", string>
+    & { cancel_requested: number; outcome: string | null };
+  return { call_id, credential_id, state_id, payload: JSON.parse(payload) as HcpLocalToolCallPayload, cancel_requested: cancel_requested === 1,
+    outcome: outcome === null ? null : JSON.parse(outcome) as LocalToolCallOutcome };
 }

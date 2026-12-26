@@ -57,6 +57,7 @@ function makeFixture(repoPath: string, worktreeRoot: string) {
         local_capabilities: ["filesystem", "git", "shell"],
       },
     ],
+    local_servers: [],
     mcp_stdio_profiles: [],
     local_capabilities: [
       { id: "filesystem", status: "available", scopes: ["workspace_read", "workspace_write"], approval_required: false },

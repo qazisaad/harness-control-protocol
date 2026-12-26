@@ -65,7 +65,7 @@ The runner is the local trust boundary. It advertises what is available, accepts
 | `packages/hcp-runner` | Local runner CLI, connection lifecycle, config loading, session management, MCP attachment client, and local action policies. |
 | `apps/reference-control-plane` | Small deployable control plane on SQLite: pairing, tokens, revocation, folders and one turn. Used by the [tutorial](docs/control-plane/tutorial.md). |
 | `apps/mock-control-plane` | In-process WebSocket control plane for runner development and tests. Not for deployment. |
-| `apps/sample-mcp-server` | Streamable HTTP MCP server that verifies HCP proof-of-possession headers. |
+| `apps/sample-mcp-server` | Streamable HTTP MCP server that verifies HCP proof-of-possession headers, and a sample chat server for [local servers](docs/local-servers.md). |
 | `demo/quickstart` | Browser-based quickstart control plane for local actions, provider turns, and sample MCP attachment flow. |
 | `examples` | Ordered examples, from one turn to adapters; see the [examples index](examples/README.md). `examples/package-checks` holds the per-feature release fixtures. |
 | `docs` | User documentation; see the [docs index](docs/README.md). `docs/releases` has release notes, `docs/maintainers` has maintainer notes. |

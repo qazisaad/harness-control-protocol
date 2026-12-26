@@ -5,7 +5,8 @@
   "license": "Apache-2.0",
   "type": "module",
   "bin": {
-    "hcp-sample-mcp-stdio": "./dist/stdio.js"
+    "hcp-sample-mcp-stdio": "./dist/stdio.js",
+    "hcp-sample-chat-server": "./dist/chat-server.js"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -19,11 +20,13 @@
     "build": "tsc -b",
     "check": "tsc -b --pretty false",
     "test": "node --import tsx --test src/**/*.test.ts",
+    "start:chat": "tsx src/chat-server.ts",
     "start:stdio": "tsx src/stdio.ts"
   },
   "dependencies": {
-    "@harness-control/runner": "0.9.0",
+    "@harness-control/runner": "*",
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/server": "2.6.0",
     "zod": "^4.6.7"
   }
 }

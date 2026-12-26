@@ -29,7 +29,7 @@ npm run demo:quickstart
 - `packages/hcp-protocol` owns HCP message types, runtime parsers, JSON Schema, conformance fixtures, and the conformance CLI.
 - `packages/hcp-runner` owns the local runner CLI, control-plane connection, harness sessions, MCP attachment policy, and local action execution.
 - `apps/mock-control-plane` is a local WebSocket control plane for tests and integration examples.
-- `apps/sample-mcp-server` is a Streamable HTTP MCP reference server with proof verification.
+- `apps/sample-mcp-server` is a Streamable HTTP MCP reference server with proof verification. It also holds the sample chat server for [local servers](docs/local-servers.md).
 - `demo/quickstart` is the browser demo for local actions, provider turns, and sample MCP setup.
 
 The package scope is `@harness-control/*`. The runner binary remains `hcp-runner`.

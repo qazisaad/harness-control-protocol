@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
 import {
+  HCP_LOCAL_SERVERS_CAPABILITY,
   HCP_VERSION,
   PAIRING_HTTP_PATHS,
   connectionTokenRequestSchema,
@@ -11,18 +12,21 @@ import {
   type ConnectionTokenResponse,
   type HcpHarnessEventPayload,
   type HcpHostCapabilitiesUpdatedPayload,
+  type HcpLocalServersUpdatedPayload,
+  type HcpLocalToolCallPayload,
   type PairingCodeResponse,
   type PairingExchangeResponse,
 } from "@harness-control/protocol";
-import { HcpHostConnection, HcpSessionEventWaitError } from "@harness-control/sdk";
+import { HcpCommandRejectedError, HcpHostConnection, HcpOutcomeUnknownError, HcpSessionEventWaitError } from "@harness-control/sdk";
 import { WebSocketServer, type WebSocket } from "ws";
 import { z } from "zod";
 
-import { ControlPlaneStore, StoreRefusal, type TokenGrant } from "./store.js";
+import { ControlPlaneStore, StoreRefusal, type LocalCall, type TokenGrant } from "./store.js";
 
 /**
  * A small HCP control plane you can read in one sitting. It covers Level 1:
  * pair a machine, connect it, run one turn and read events until the turn ends.
+ * It can also call tools of MCP servers that the machine keeps running (docs/local-servers.md).
  *
  * Product stand-ins, to replace in a real app:
  * - "Login" is one admin bearer token. A real app uses its own sessions and roles.
@@ -57,7 +61,7 @@ const TERMINAL_TURN_EVENTS = ["turn.completed", "turn.failed", "turn.aborted", "
 const TURN_STOP_EVENTS = [...TERMINAL_TURN_EVENTS, "approval.requested", "input.requested"];
 
 type Folder = { id: string; path: string };
-type LiveRunner = { socket: WebSocket; grant: TokenGrant; host: HcpHostConnection; capabilities?: HcpHostCapabilitiesUpdatedPayload; folders: Folder[] };
+type LiveRunner = { socket: WebSocket; grant: TokenGrant; host: HcpHostConnection; capabilities?: HcpHostCapabilitiesUpdatedPayload; folders: Folder[]; localServers?: HcpLocalServersUpdatedPayload };
 
 const decisionSchema = z.object({ request_id: z.string().min(1), pairing_code: z.string().min(1) }).strict();
 const revokeSchema = z.object({ credential_id: z.string().min(1) }).strict();
@@ -77,6 +81,19 @@ const turnSchema = z.object({
   approval_policy: z.enum(["ask", "auto_edits", "full_access"]).default("ask"),
   timeout_seconds: z.number().int().min(1).max(3600).default(300),
 }).strict();
+
+const localCallSchema = z.object({
+  credential_id: z.string().min(1),
+  server_id: z.string().min(1),
+  tool: z.string().min(1),
+  // The caller names the tool version and account it saw, so a change on the computer stops the call.
+  tool_revision: z.string().min(1),
+  account_id: z.string().min(1).optional(),
+  arguments: z.record(z.string(), z.unknown()).default({}),
+  start_within_seconds: z.number().int().min(1).max(3600).default(60),
+  timeout_seconds: z.number().int().min(1).max(3600).default(60),
+}).strict();
+const localCancelSchema = z.object({ call_id: z.string().min(1) }).strict();
 
 class HttpRefusal extends Error {
   constructor(readonly status: number, message: string) { super(message); }
@@ -138,6 +155,44 @@ export async function startReferenceControlPlane(options: ReferenceControlPlaneO
     store.revoke(credentialId);
     const runner = live.get(credentialId);
     if (runner) runner.socket.close(1008, "credential revoked");
+    store.reconcileLocalCalls(credentialId, undefined);
+  };
+
+  /** Sends one saved call, or its cancellation, and waits. The answer itself is saved where messages arrive. */
+  const deliverLocalCall = async (runner: LiveRunner, call: Pick<LocalCall, "payload" | "cancel_requested">): Promise<void> => {
+    try {
+      if (call.cancel_requested) await runner.host.cancelLocalToolCall({ call_id: call.payload.call_id }, undefined, { timeoutMs: call.payload.timeout_ms });
+      else await runner.host.callLocalTool(call.payload);
+    } catch (error) {
+      // No answer on this connection. The call stays open and is sent again when the machine reconnects.
+      if (!(error instanceof HcpOutcomeUnknownError || error instanceof HcpCommandRejectedError)) throw error;
+    }
+  };
+
+  const localCallView = (callId: string) => {
+    const call = store.localCall(callId);
+    if (!call) throw new HttpRefusal(404, "Unknown call.");
+    return { call_id: call.call_id, server_id: call.payload.server_id, tool: call.payload.tool, outcome: call.outcome };
+  };
+
+  const callLocalTool = async (input: z.infer<typeof localCallSchema>) => {
+    const runner = live.get(input.credential_id);
+    if (!runner?.localServers) throw new HttpRefusal(409, "That machine is not connected, or does not support local servers.");
+    const payload: HcpLocalToolCallPayload = { call_id: `call-${crypto.randomUUID()}`, server_id: input.server_id, tool: input.tool,
+      tool_revision: input.tool_revision, ...(input.account_id === undefined ? {} : { account_id: input.account_id }), arguments: input.arguments,
+      not_after: new Date(Date.now() + input.start_within_seconds * 1000).toISOString(), timeout_ms: input.timeout_seconds * 1000 };
+    // Saved first: a crash of this server must not lose track of a call that may have run.
+    store.createLocalCall(input.credential_id, runner.localServers.state_id, payload);
+    await deliverLocalCall(runner, { payload, cancel_requested: false });
+    return localCallView(payload.call_id);
+  };
+
+  const cancelLocalCall = async (callId: string) => {
+    store.requestLocalCancel(callId);
+    const call = store.localCall(callId);
+    const runner = call && live.get(call.credential_id);
+    if (call && call.outcome === null && runner?.localServers) await deliverLocalCall(runner, call);
+    return localCallView(callId);
   };
 
   /** Registers an existing folder on the machine. The runner checks it against its own allowed roots. */
@@ -280,6 +335,24 @@ export async function startReferenceControlPlane(options: ReferenceControlPlaneO
       requireAdmin(request);
       return send(response, 200, await runTurn(await readJson(request, turnSchema)));
     }
+    if (route === "GET /admin/local-servers") {
+      requireAdmin(request);
+      const runner = live.get(url.searchParams.get("credential_id") ?? "");
+      if (!runner?.localServers) throw new HttpRefusal(409, "That machine is not connected, or does not support local servers.");
+      return send(response, 200, runner.localServers);
+    }
+    if (route === "POST /admin/local-servers/call") {
+      requireAdmin(request);
+      return send(response, 200, await callLocalTool(await readJson(request, localCallSchema)));
+    }
+    if (route === "GET /admin/local-servers/call") {
+      requireAdmin(request);
+      return send(response, 200, localCallView(url.searchParams.get("call_id") ?? ""));
+    }
+    if (route === "POST /admin/local-servers/cancel") {
+      requireAdmin(request);
+      return send(response, 200, await cancelLocalCall((await readJson(request, localCancelSchema)).call_id));
+    }
     throw new HttpRefusal(404, "Not found.");
   };
 
@@ -327,7 +400,16 @@ export async function startReferenceControlPlane(options: ReferenceControlPlaneO
           // One live connection per credential: the newest replaces the older one.
           live.get(credentialId)?.socket.close(1008, "replaced by a newer connection");
           live.set(credentialId, runner);
-          host.accept({ protocol_version: HCP_VERSION, heartbeat_interval_seconds: heartbeatIntervalSeconds });
+          host.accept({ protocol_version: HCP_VERSION, heartbeat_interval_seconds: heartbeatIntervalSeconds,
+            ...(message.payload.capabilities.includes(HCP_LOCAL_SERVERS_CAPABILITY) ? { local_servers: true as const } : {}) });
+        } else if (message.type === "host.local_servers.updated") {
+          const first = !runner.localServers;
+          runner.localServers = message.payload;
+          // The first report on a connection says whether the runner still knows the calls left open before.
+          if (first) for (const call of store.reconcileLocalCalls(credentialId, message.payload.state_id))
+            deliverLocalCall(runner, call).catch((error: unknown) => console.error(error));
+        } else if (message.type === "host.local_servers.call_result") {
+          store.saveLocalOutcome(credentialId, message.payload.call_id, message.payload.outcome);
         } else if (message.type === "host.capabilities.updated") {
           runner.capabilities = message.payload;
           runner.folders = message.payload.workspaces.map(({ id, path }) => ({ id, path }));

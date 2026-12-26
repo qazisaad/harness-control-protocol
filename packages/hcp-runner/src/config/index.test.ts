@@ -4,6 +4,18 @@ import { describe, it } from "node:test";
 import { RunnerConfigSchema } from "./index.js";
 
 describe("RunnerConfigSchema", () => {
+  it("accepts local servers, and refuses ids that share a folder, relative folders and restricted exports", () => {
+    const base = { runner_id: "runner", control_plane_url: "ws://localhost" };
+    const server = { id: "chat", label: "My chat", command: "my-chat-mcp" };
+    assert.deepEqual(RunnerConfigSchema.parse({ ...base, local_servers: [server] }).local_servers, [{ ...server, args: [], env: {} }]);
+    assert.deepEqual(RunnerConfigSchema.parse(base).local_servers, []);
+    for (const local_servers of [[server, { ...server, id: "Chat" }], [{ ...server, id: "../chat" }], [{ ...server, id: ".." }], [{ ...server, cwd: "chat" }], [{ ...server, denied_tools: [] }]])
+      assert.equal(RunnerConfigSchema.safeParse({ ...base, local_servers }).success, false, JSON.stringify(local_servers));
+    const restricted = { ...base, restricted_export: true, local_capabilities: [], workspaces: [{ id: "w", path: "/tmp/w" }], provider_instances: [{ id: "p", driver_kind: "mock", home: "/tmp/p" }] };
+    assert.equal(RunnerConfigSchema.safeParse(restricted).success, true);
+    assert.equal(RunnerConfigSchema.safeParse({ ...restricted, local_servers: [server] }).success, false);
+  });
+
   it("parses local runner config with workspace and provider defaults", () => {
     const config = RunnerConfigSchema.parse({
       runner_id: "runner-local",
@@ -35,6 +47,7 @@ describe("RunnerConfigSchema", () => {
     };
     const parsed = RunnerConfigSchema.parse({
       ...base,
+      local_servers: [],
       mcp_stdio_profiles: [
         {
           id: "sample-tools",
@@ -48,12 +61,14 @@ describe("RunnerConfigSchema", () => {
     assert.throws(() =>
       RunnerConfigSchema.parse({
         ...base,
+        local_servers: [],
         mcp_stdio_profiles: [{ id: "bad-cwd", command: "node", workspace_relative_cwd: "/tmp" }],
       }),
     );
     assert.throws(() =>
       RunnerConfigSchema.parse({
         ...base,
+        local_servers: [],
         mcp_stdio_profiles: [{ id: "bad-provider", command: "node", provider_instance_ids: ["missing"] }],
       }),
     );

@@ -30,6 +30,7 @@ const defaultCapabilities: LocalCapabilityConfig[] = [
 function createConfig(workspacePath: string, localCapabilities: LocalCapabilityConfig[] = defaultCapabilities): RunnerConfig {
   return {
     runner_id: "runner-test",
+    local_servers: [],
     mcp_stdio_profiles: [],
     host_id: "host-test",
     control_plane_url: "ws://127.0.0.1:8787",
@@ -522,6 +523,7 @@ describe("HarnessSessionManager", () => {
     const fixturePath: string = fileURLToPath(new URL("../../test-fixtures/sample-mcp-stdio.mjs", import.meta.url));
     const config: RunnerConfig = {
       ...createConfig(workspace.root),
+      local_servers: [],
       mcp_stdio_profiles: [
         {
           id: "sample-tools",

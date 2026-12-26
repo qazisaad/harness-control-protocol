@@ -132,6 +132,7 @@ async function createWorkspace(): Promise<TestWorkspace> {
 function createConfigBase(workspaceRoot: string): Omit<RunnerConfig, "control_plane_url"> {
   return {
     runner_id: "runner-test",
+    local_servers: [],
     mcp_stdio_profiles: [],
     workspaces: [{ id: "repo", path: workspaceRoot }],
     local_capabilities: [

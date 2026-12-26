@@ -86,6 +86,9 @@ try {
   copyFileSync(join(root, "examples/package-checks/startup-cleanup-consumer.mjs"), join(consumer, "startup-cleanup-consumer.mjs"));
   run(process.execPath, ["startup-cleanup-consumer.mjs"], consumer);
   if (process.platform !== "win32") {
+    // The same end-to-end tests as in the repository, with the installed runner in place of the built one.
+    execFileSync(process.execPath, ["--import", "tsx", "--test", "src/local-servers.test.ts"], { cwd: join(root, "apps/reference-control-plane"), stdio: "inherit",
+      env: { ...process.env, HCP_TEST_RUNNER: join(consumer, "node_modules/@harness-control/runner/dist/index.js") } });
     copyFileSync(join(root, "examples/package-checks/provider-setup-consumer.mjs"), join(consumer, "provider-setup-consumer.mjs"));
     run(process.execPath, ["provider-setup-consumer.mjs"], consumer);
   }

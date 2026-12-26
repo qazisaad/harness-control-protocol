@@ -6,7 +6,7 @@ import {MemoryRunnerStateStore} from "../state/index.js";
 import {HarnessSessionError, HarnessSessionManager} from "./index.js";
 
 const config: RunnerConfig = {
-  runner_id: "runner-test", host_id: "host-test", control_plane_url: "ws://127.0.0.1:8787", mcp_stdio_profiles: [],
+  runner_id: "runner-test", host_id: "host-test", control_plane_url: "ws://127.0.0.1:8787", local_servers: [], mcp_stdio_profiles: [],
   workspaces: [], local_capabilities: [], provider_instances: [],
 };
 

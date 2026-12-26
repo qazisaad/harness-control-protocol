@@ -1,0 +1,10 @@
+{
+  "id": "message_local_servers_none",
+  "type": "host.local_servers.updated",
+  "version": "hcp.v0",
+  "sent_at": "2026-12-26T10:00:00.000Z",
+  "payload": {
+    "state_id": "state_1",
+    "servers": []
+  }
+}

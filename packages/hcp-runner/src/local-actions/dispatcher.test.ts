@@ -33,6 +33,7 @@ type TestWorkspace = {
 function config(workspaceRoot: string): RunnerConfig {
   return {
     runner_id: "runner-1",
+    local_servers: [],
     mcp_stdio_profiles: [],
     host_id: "host-1",
     control_plane_url: "ws://127.0.0.1:8787",

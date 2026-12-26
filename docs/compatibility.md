@@ -43,6 +43,12 @@ The native Codex/Claude drivers replace the old completion-only CLI paths. Their
 
 ## Runner Compatibility
 
+### Next version
+
+The messages `host.local_servers.updated`, `call`, `call_result` and `cancel`, and the optional field `host.accepted.local_servers`, change the generated message schema, so `protocol_schema_sha256` changes. Control planes that pin the digest must update their pin and runner install command together with their runners. A control plane that does not opt in receives none of these messages. Once a runner has `local_servers` configured, earlier runners refuse its state file, so a rollback starts with a new, empty state file. Keep the old one: it holds the outcomes of recent calls. A runner without local servers saves nothing new. See [local servers](local-servers.md).
+
+A runner now ends a connection on which nothing arrives for two heartbeat intervals although it sent WebSocket pings, and connects again. Control planes must answer WebSocket pings, as every standard WebSocket server does.
+
 ### 0.13.0
 
 New optional fields `host.accepted.provider_authentication`, provider snapshot `authentication`, `harness.session.start.required_authentication` and `session.configured.provider_authentication` change the generated message schema, so `protocol_schema_sha256` changes. Control planes that pin the digest must update their pin and runner install command together with their runners. Snapshots carry the new field only after the control plane opts in. Strict older runners reject a start with the new requirement; they never run it without one. Once a runner stores a binding, earlier runners refuse its state file, so stop using protected sessions and keep that file before a rollback. See [provider login binding](provider-authentication.md).

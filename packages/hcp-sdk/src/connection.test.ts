@@ -584,3 +584,27 @@ test("committed event cursors reach only runners that advertise them", () => {
   assert.equal(message.type, "host.events.committed");
   assert.deepEqual(message.payload, cursor);
 });
+
+test("one local call outcome answers the call and a cancel sent while it ran; other calls keep waiting", async () => {
+  const sent: HcpMessage[] = [];
+  const peer = new HcpHostConnection({ send: message => { sent.push(message); } });
+  const hello = fixture("host-hello");
+  assert.ok(hello.type === "host.hello");
+  peer.receive({...hello, payload: {...hello.payload, capabilities: [...hello.payload.capabilities, "local_servers_v1"]}});
+  peer.accept({ protocol_version: "hcp.v0", heartbeat_interval_seconds: 30, local_servers: true });
+  assert.equal(peer.receive(fixture("local-servers-updated")).message.type, "host.local_servers.updated");
+  const request = fixture("local-server-call"), outcome = fixture("local-server-call-completed");
+  assert.ok(request.type === "host.local_servers.call");
+  const call = peer.callLocalTool(request.payload), cancel = peer.cancelLocalToolCall({call_id: request.payload.call_id});
+  const other = peer.callLocalTool({...request.payload, call_id: "call_2"});
+  peer.receive(outcome);
+  assert.deepEqual([(await call).payload, (await cancel).payload], [outcome.payload, outcome.payload]);
+  peer.disconnect();
+  await assert.rejects(other, HcpOutcomeUnknownError);
+});
+
+test("a local call is not sent to a runner that does not support local servers", () => {
+  const {peer, sent} = connected(), before = sent.length;
+  assert.throws(() => peer.cancelLocalToolCall({call_id: "call_1"}), /does not support local servers/);
+  assert.equal(sent.length, before);
+});

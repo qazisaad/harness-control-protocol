@@ -100,6 +100,21 @@ export const McpStdioProfileConfigSchema = z.object({
 
 export type McpStdioProfileConfig = z.infer<typeof McpStdioProfileConfigSchema>;
 
+export const LocalServerConfigSchema = z.object({
+  /** Names the server's private folder, so only letters, digits, dots, dashes and underscores. */
+  id: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/, "Use up to 64 letters, digits, '.', '_' or '-', starting with a letter or digit."),
+  label: z.string().trim().min(1).max(100),
+  command: z.string().min(1),
+  args: z.array(z.string()).default([]),
+  env: envRecordSchema.default({}),
+  /** Defaults to a private folder for this server. */
+  cwd: z.string().refine(isAbsolute, "Use an absolute folder path").optional(),
+  /** Absent means every tool the server offers. */
+  allowed_tools: z.array(z.string().min(1)).optional(),
+}).strict();
+
+export type LocalServerConfig = z.infer<typeof LocalServerConfigSchema>;
+
 export const RunnerConfigSchema = z.object({
   runner_id: z.string().min(1),
   /** Local operator exports just these configured folders and API profiles. */
@@ -118,6 +133,8 @@ export const RunnerConfigSchema = z.object({
   }).strict().optional(),
   provider_instances: z.array(ProviderInstanceConfigSchema).max(32).default([]),
   mcp_stdio_profiles: z.array(McpStdioProfileConfigSchema).default([]),
+  /** MCP servers this runner keeps running for the application, outside any coding session. */
+  local_servers: z.array(LocalServerConfigSchema).default([]),
   local_capabilities: z
     .array(LocalCapabilityConfigSchema)
     .default([
@@ -128,14 +145,18 @@ export const RunnerConfigSchema = z.object({
     ]),
 }).superRefine((config, context): void => {
   if (config.restricted_export) {
-    if (config.provider_setup || config.workspace_management || config.mcp_stdio_profiles.length || config.local_capabilities.length)
-      context.addIssue({code: "custom", message: "Restricted exports require local_capabilities: [] and no remote setup, folder management or stdio servers."});
+    if (config.provider_setup || config.workspace_management || config.mcp_stdio_profiles.length || config.local_servers.length || config.local_capabilities.length)
+      context.addIssue({code: "custom", message: "Restricted exports require local_capabilities: [] and no remote setup, folder management, stdio servers or local servers."});
     if (!config.workspaces.length || config.workspaces.some(w => !isAbsolute(w.path)) ||
         !config.provider_instances.length || config.provider_instances.some(p => !p.home || !isAbsolute(p.home) || !p.enabled))
       context.addIssue({code: "custom", message: "List exported workspaces and enabled profiles with absolute paths and dedicated homes."});
   }
   if (new Set(config.workspaces.map(workspace => workspace.id)).size !== config.workspaces.length) {
     context.addIssue({ code: "custom", path: ["workspaces"], message: "Workspace ids must be unique" });
+  }
+  // Some file systems do not tell upper and lower case apart, and the id names a folder.
+  if (new Set(config.local_servers.map(server => server.id.toLowerCase())).size !== config.local_servers.length) {
+    context.addIssue({ code: "custom", path: ["local_servers"], message: "Local server ids must be unique." });
   }
   if (new Set(config.provider_instances.map(provider => provider.id)).size !== config.provider_instances.length) {
     context.addIssue({ code: "custom", path: ["provider_instances"], message: "Provider ids must be unique." });

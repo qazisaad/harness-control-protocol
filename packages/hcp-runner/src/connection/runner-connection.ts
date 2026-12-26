@@ -4,6 +4,8 @@ import { AccountUsageReader } from "../accounts/index.js";
 import { WorkspaceManager } from "../workspaces/index.js";
 import { ProviderSetup, RemoteProviderSetup, defaultProviderInstallRoot, npmPackageInstaller, type ProviderPackageInstaller } from "../provider-setup/index.js";
 import { createHash } from "node:crypto";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import {
@@ -11,6 +13,7 @@ import {
   HCP_VERSION,
   HCP_COMMITTED_EVENT_CURSOR_CAPABILITY,
   HCP_PROVIDER_AUTHENTICATION_CAPABILITY,
+  HCP_LOCAL_SERVERS_CAPABILITY,
   createHcpEnvelope,
   parseHcpEnvelope,
   parseJsonHcpMessage,
@@ -41,6 +44,7 @@ import { MachineHealthReporter, MachineHealthSampler } from "../host/machine-hea
 import { withWorkspaceGit } from "../workspaces/git.js";
 import { LocalActionDispatcher, localActionHasEffect, type LocalActionDispatchOutcome } from "../local-actions/dispatcher.js";
 import { LocalCapabilityExecutor } from "../local-actions/executors.js";
+import { LocalCallMismatchError, LocalServers } from "../local-servers/index.js";
 import type {
   PersistedCommandReceipt,
   PersistedLocalActionReceipt,
@@ -116,9 +120,14 @@ export type RunnerConnectionOptions = {
   accountUsage?: AccountUsageReader;
   /** Where remote setup installs agents and how it fetches packages; defaults to npm into ~/.hcp-runner/providers. */
   providerSetup?: { installRoot?: string; installer?: ProviderPackageInstaller };
+  /** Holds a private folder for each configured local server; defaults to one below ~/.hcp-runner. */
+  localServersDirectory?: string;
   /** Samples host resources for heartbeats when the control plane opts in; defaults to the OS sampler. */
   machineHealth?: () => Promise<HcpMachineHealth>;
 };
+
+/** As long as one pairing or token request may take. */
+const HANDSHAKE_TIMEOUT_MS = 15_000;
 
 export class RunnerConnection {
   readonly #config: RunnerConfig;
@@ -149,6 +158,7 @@ export class RunnerConnection {
   #accepted = false;
   #socket: WebSocket | undefined;
   #heartbeatTimer: NodeJS.Timeout | undefined;
+  #bytesRead: () => number = () => 0;
   readonly #machineHealth: () => Promise<HcpMachineHealth>;
   /** Present only while an accepted connection asked for machine health. */
   #healthReporter: MachineHealthReporter | undefined;
@@ -164,6 +174,10 @@ export class RunnerConnection {
   /** The host asked for login observations on this connection. */
   #publishAuthentication = false;
   #capabilityObservations = 0;
+  readonly #localServers: LocalServers;
+  #unsubscribeLocalServers: (() => void) | undefined;
+  /** What the host was last told on this connection; absent when it did not ask for local servers. */
+  #publishedLocalServers: { json: string } | undefined;
 
   constructor(options: RunnerConnectionOptions) {
     this.#config = options.config;
@@ -188,6 +202,14 @@ export class RunnerConnection {
       probe: providers => harnessSessions.probeProviders(providers),
       commitConfiguration: change => harnessSessions.updateProviderConfiguration(change),
     }), this.#stateStore);
+    this.#localServers = new LocalServers({
+      servers: options.config.local_servers,
+      store: this.#stateStore,
+      credentialId: options.demandCredential?.credential_id,
+      directory: options.localServersDirectory ?? join(homedir(), ".hcp-runner", "local-servers", options.config.runner_id.replace(/[^A-Za-z0-9_-]/g, "-")),
+      runnerVersion: options.runnerVersion,
+      onLog: this.#onLog,
+    });
     this.#localActionDispatcher = new LocalActionDispatcher({
       executor: new LocalCapabilityExecutor(this.#harnessSessions.localCapabilityEngine()),
       resolveContext: (payload) => this.#harnessSessions.resolveLocalActionContext(payload),
@@ -215,9 +237,14 @@ export class RunnerConnection {
       setImmediate(() => {this.#publishCapabilities().catch((error: unknown) =>
         this.#onLog(error instanceof Error ? error.message : "Could not publish the provider login change."));});
     });
+    this.#unsubscribeLocalServers ??= this.#localServers.subscribe(() => this.#publishLocalServers());
+    this.#localServers.start();
     this.#subscribeDemand();
     await this.#openSocket();
   }
+
+  /** Work that a planned stop should wait for. */
+  hasActiveWork(): boolean {return this.#harnessSessions.hasActiveWork() || this.#localServers.hasRunningCalls();}
 
   async #openSocket(): Promise<void> {
     this.#stopReconnect();
@@ -232,12 +259,14 @@ export class RunnerConnection {
       this.#subscribeDemand();
     }
     const socket = new WebSocket(this.#config.control_plane_url, {
+      handshakeTimeout: HANDSHAKE_TIMEOUT_MS,
       ...(connectionToken ? { headers: { authorization: `Bearer ${connectionToken}` } } : {}),
     });
     this.#socket = socket;
     this.#accepted = false;
     this.#lastSentEvent.clear();
 
+    socket.once("upgrade", response => {this.#bytesRead = () => response.socket.bytesRead;});
     socket.on("message", (data: WebSocket.RawData) => {
       if (this.#socket !== socket) return;
       this.#messageTasks++;
@@ -251,6 +280,7 @@ export class RunnerConnection {
       if (this.#socket === socket) {
         this.#socket = undefined;
         this.#accepted = false;
+        this.#publishedLocalServers = undefined;
       }
       this.#stopHeartbeat();
       this.#onLog("Runner disconnected from control plane.");
@@ -282,9 +312,11 @@ export class RunnerConnection {
     this.#accepted = false;
     this.#unsubscribeEvents?.(); this.#unsubscribeEvents = undefined;
     this.#unsubscribeAuthentication?.(); this.#unsubscribeAuthentication = undefined;
+    this.#unsubscribeLocalServers?.(); this.#unsubscribeLocalServers = undefined;
     try {
-      await this.#accountUsage.close();
-      await this.#harnessSessions.close();
+      const closed = await Promise.allSettled([this.#localServers.close(),
+        this.#accountUsage.close().then(() => this.#harnessSessions.close())]);
+      for (const result of closed) if (result.status === "rejected") throw result.reason;
     } finally {
       // Transport disposal cannot be held open by an honest unknown native closure.
       // The shutdown error and durable execution fence remain intact.
@@ -319,7 +351,7 @@ export class RunnerConnection {
         "worktree_cleanup_v1",
         "mcp_streamable_http",
         ...(this.#config.restricted_export ? ["restricted_api_export_v1"] :
-          ["local_filesystem", "local_git", "local_shell", "local_dev_server"]),
+          ["local_filesystem", "local_git", "local_shell", "local_dev_server", HCP_LOCAL_SERVERS_CAPABILITY]),
         "durable_at_least_once",
         "session_snapshots",
         "machine_health",
@@ -418,6 +450,10 @@ export class RunnerConnection {
       }
       case "host.providers.setup.result":
         return;
+      case "host.local_servers.call":
+      case "host.local_servers.cancel":
+        await this.#handleLocalCall(envelope);
+        return;
       case "harness.session.start":
         await this.#handleCommand(envelope, (message) => this.#handleSessionStart(message));
         return;
@@ -469,6 +505,8 @@ export class RunnerConnection {
       case "host.heartbeat":
       case "host.capabilities.updated":
       case "host.replay.unavailable":
+      case "host.local_servers.updated":
+      case "host.local_servers.call_result":
       case "harness.session.snapshot":
       case "harness.conversation.result":
       case "local.action.response":
@@ -495,6 +533,10 @@ export class RunnerConnection {
     // as it would on a connection that never closed. Probing every agent takes seconds, and the work
     // that woke this runner waits for this message.
     const known = this.#providerStatuses;
+    if (envelope.payload.local_servers && !this.#config.restricted_export) {
+      this.#publishedLocalServers = { json: "" };
+      this.#publishLocalServers();
+    }
     this.#publishAuthentication = envelope.payload.provider_authentication === true;
     if (known) await this.#publishCapabilities();
     else await this.#sendCapabilities();
@@ -808,6 +850,35 @@ export class RunnerConnection {
     this.#sendLocalActionRecord(record);
   }
 
+  async #handleLocalCall(envelope: Extract<HcpMessage, { type: "host.local_servers.call" | "host.local_servers.cancel" }>): Promise<void> {
+    const socket = this.#socket;
+    if (!this.#publishedLocalServers) {
+      this.#sendNack(envelope.id, { code: "local_servers_not_enabled", message: "Accept the host with local_servers before calling a local server.", retryable: false });
+      return;
+    }
+    try {
+      const outcome = envelope.type === "host.local_servers.call"
+        ? await this.#localServers.call(envelope.payload) : await this.#localServers.cancel(envelope.payload.call_id);
+      // On a newer connection the app asks again and receives the saved outcome.
+      if (socket === this.#socket && this.#accepted)
+        this.#send(createHcpEnvelope("host.local_servers.call_result", { call_id: envelope.payload.call_id, outcome }));
+    } catch (error: unknown) {
+      if (socket !== this.#socket || !this.#accepted) throw error;
+      this.#sendNack(envelope.id, error instanceof LocalCallMismatchError
+        ? { code: "duplicate_call_payload_mismatch", message: error.message, retryable: false } : toHcpError(error));
+    }
+  }
+
+  #publishLocalServers(): void {
+    const published = this.#publishedLocalServers;
+    if (!published || !this.#accepted || this.#socket?.readyState !== WebSocket.OPEN) return;
+    const report = this.#localServers.report();
+    const json = JSON.stringify(report);
+    if (json === published.json) return;
+    published.json = json;
+    this.#send(createHcpEnvelope("host.local_servers.updated", report));
+  }
+
   /** Reports an agent that was installed, updated, signed out or removed since `known` was observed. */
   async #refreshCapabilities(known: ProviderDriverStatus[]): Promise<void> {
     const observed = await this.#harnessSessions.providerDriverStatuses();
@@ -877,7 +948,30 @@ export class RunnerConnection {
   #startHeartbeat(intervalSeconds: number): void {
     this.#stopHeartbeat();
     const intervalMs: number = Math.max(1, intervalSeconds) * 1000;
-    this.#heartbeatTimer = setInterval(() => this.#sendHeartbeat(false), intervalMs);
+    const linkIsDead = this.#watchLink();
+    this.#heartbeatTimer = setInterval(() => {
+      // terminate() emits close, which reconnects.
+      if (linkIsDead()) this.#socket?.terminate(); else this.#sendHeartbeat(false);
+    }, intervalMs);
+  }
+
+  /**
+   * After sleep or a network change a connection can stay open without carrying anything, for many minutes.
+   * A live peer answers every ping, so the link is dead once nothing at all arrived for two intervals.
+   * Counted in ticks, not time: a computer that wakes up first gets the chance to hear an answer.
+   */
+  #watchLink(): () => boolean {
+    const socket = this.#socket, bytesRead = this.#bytesRead;
+    let heard = bytesRead(), silentTicks = -1;
+    return () => {
+      const now = bytesRead();
+      // Behind a large message that is still being sent, a ping has not left yet.
+      silentTicks = now !== heard || (socket?.bufferedAmount ?? 0) > 0 ? 0 : silentTicks + 1;
+      heard = now;
+      if (silentTicks >= 2) return true;
+      if (socket?.readyState === WebSocket.OPEN) socket.ping();
+      return false;
+    };
   }
 
   /** Health rides on the existing heartbeat: no extra timer or message type. */
