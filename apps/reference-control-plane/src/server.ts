@@ -1,12 +1,15 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
 import {
   HCP_LOCAL_SERVERS_CAPABILITY,
+  HCP_LOCAL_SERVER_EVENTS_CAPABILITY,
+  HCP_LOCAL_SUBSCRIPTIONS_MAX,
   HCP_VERSION,
   PAIRING_HTTP_PATHS,
   connectionTokenRequestSchema,
   createHcpEnvelope,
+  localSubscriptionSchema,
   pairingCreateRequestSchema,
   pairingExchangeRequestSchema,
   type ConnectionTokenResponse,
@@ -16,6 +19,7 @@ import {
   type HcpLocalToolCallPayload,
   type PairingCodeResponse,
   type PairingExchangeResponse,
+  type RunnerDemandChannel,
 } from "@harness-control/protocol";
 import { HcpCommandRejectedError, HcpHostConnection, HcpOutcomeUnknownError, HcpSessionEventWaitError } from "@harness-control/sdk";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -26,7 +30,7 @@ import { ControlPlaneStore, StoreRefusal, type LocalCall, type TokenGrant } from
 /**
  * A small HCP control plane you can read in one sitting. It covers Level 1:
  * pair a machine, connect it, run one turn and read events until the turn ends.
- * It can also call tools of MCP servers that the machine keeps running (docs/local-servers.md).
+ * It can also call tools and store events of MCP servers that the machine keeps running (docs/local-servers.md).
  *
  * Product stand-ins, to replace in a real app:
  * - "Login" is one admin bearer token. A real app uses its own sessions and roles.
@@ -46,6 +50,11 @@ export type ReferenceControlPlaneOptions = {
   host?: string;
   port?: number;
   heartbeatIntervalSeconds?: number;
+  /**
+   * Lets an idle runner close its connection, and names the relay it listens to meanwhile. The runner comes back by
+   * itself for an event of a local server. Waking it for anything else is the relay's work; this server does not do it.
+   */
+  demand?: RunnerDemandChannel;
 };
 
 export type ReferenceControlPlane = {
@@ -61,7 +70,7 @@ const TERMINAL_TURN_EVENTS = ["turn.completed", "turn.failed", "turn.aborted", "
 const TURN_STOP_EVENTS = [...TERMINAL_TURN_EVENTS, "approval.requested", "input.requested"];
 
 type Folder = { id: string; path: string };
-type LiveRunner = { socket: WebSocket; grant: TokenGrant; host: HcpHostConnection; capabilities?: HcpHostCapabilitiesUpdatedPayload; folders: Folder[]; localServers?: HcpLocalServersUpdatedPayload };
+type LiveRunner = { socket: WebSocket; grant: TokenGrant; host: HcpHostConnection; capabilities?: HcpHostCapabilitiesUpdatedPayload; folders: Folder[]; localServers?: HcpLocalServersUpdatedPayload; takesEvents: boolean };
 
 const decisionSchema = z.object({ request_id: z.string().min(1), pairing_code: z.string().min(1) }).strict();
 const revokeSchema = z.object({ credential_id: z.string().min(1) }).strict();
@@ -92,6 +101,11 @@ const localCallSchema = z.object({
   arguments: z.record(z.string(), z.unknown()).default({}),
   start_within_seconds: z.number().int().min(1).max(3600).default(60),
   timeout_seconds: z.number().int().min(1).max(3600).default(60),
+}).strict();
+/** The app derives each ID from the content, so an ID can never get another meaning. */
+const localSubscriptionsSchema = z.object({
+  credential_id: z.string().min(1),
+  items: z.array(localSubscriptionSchema.omit({ subscription_id: true })).max(HCP_LOCAL_SUBSCRIPTIONS_MAX),
 }).strict();
 const localCancelSchema = z.object({ call_id: z.string().min(1) }).strict();
 
@@ -195,6 +209,24 @@ export async function startReferenceControlPlane(options: ReferenceControlPlaneO
     return localCallView(callId);
   };
 
+  /** Sends the full set. Without an answer nothing is lost: it is saved here and sent again on the next connection. */
+  const sendSubscriptions = async (credentialId: string, runner: LiveRunner): Promise<void> => {
+    try { await runner.host.subscribeLocalEvents({ items: store.localSubscriptions(credentialId) }); }
+    catch (error) { if (!(error instanceof HcpOutcomeUnknownError)) throw error; }
+  };
+
+  const subscribeLocalEvents = async ({ credential_id, items }: z.infer<typeof localSubscriptionsSchema>) => {
+    if (!store.machine(credential_id)) throw new HttpRefusal(404, "Unknown machine.");
+    const subscriptions = new Map(items.map((item) => {
+      const subscription_id = `sub_${createHash("sha256").update(JSON.stringify(item)).digest("hex").slice(0, 32)}`;
+      return [subscription_id, { subscription_id, ...item }];
+    }));
+    store.setLocalSubscriptions(credential_id, [...subscriptions.values()]);
+    const runner = live.get(credential_id);
+    if (runner?.takesEvents) await sendSubscriptions(credential_id, runner);
+    return { items: store.localSubscriptions(credential_id) };
+  };
+
   /** Registers an existing folder on the machine. The runner checks it against its own allowed roots. */
   const addFolder = async (input: z.infer<typeof folderSchema>) => {
     const runner = live.get(input.credential_id);
@@ -294,7 +326,8 @@ export async function startReferenceControlPlane(options: ReferenceControlPlaneO
       // The digest pin admits only runner builds whose protocol this server was tested with.
       if (body.protocol_schema_sha256 !== options.protocolSchemaSha256) throw new HttpRefusal(409, "This runner's protocol version is not supported. Update the runner.");
       const minted = store.mintToken(body);
-      const reply: ConnectionTokenResponse = { connection_token: minted.token, expires_at: new Date(minted.expiresAt).toISOString() };
+      const reply: ConnectionTokenResponse = { connection_token: minted.token, expires_at: new Date(minted.expiresAt).toISOString(),
+        ...(options.demand && body.demand_supported ? { demand: options.demand } : {}) };
       return send(response, 200, reply);
     }
 
@@ -349,6 +382,16 @@ export async function startReferenceControlPlane(options: ReferenceControlPlaneO
       requireAdmin(request);
       return send(response, 200, localCallView(url.searchParams.get("call_id") ?? ""));
     }
+    if (route === "POST /admin/local-servers/subscriptions") {
+      requireAdmin(request);
+      return send(response, 200, await subscribeLocalEvents(await readJson(request, localSubscriptionsSchema)));
+    }
+    if (route === "GET /admin/local-servers/events") {
+      requireAdmin(request);
+      const after = z.coerce.number().int().min(0).safeParse(url.searchParams.get("after") ?? 0);
+      if (!after.success) throw new HttpRefusal(400, "after must be the id of an earlier event.");
+      return send(response, 200, { events: store.localEvents(url.searchParams.get("credential_id") ?? "", after.data) });
+    }
     if (route === "POST /admin/local-servers/cancel") {
       requireAdmin(request);
       return send(response, 200, await cancelLocalCall((await readJson(request, localCancelSchema)).call_id));
@@ -385,7 +428,7 @@ export async function startReferenceControlPlane(options: ReferenceControlPlaneO
   const admit = (socket: WebSocket, grant: TokenGrant): void => {
     const credentialId = grant.machine.credential_id;
     const host = new HcpHostConnection({ send: (message) => socket.send(JSON.stringify(message)) });
-    const runner: LiveRunner = { socket, grant, host, folders: [] };
+    const runner: LiveRunner = { socket, grant, host, folders: [], takesEvents: false };
     socket.on("message", (raw) => {
       try {
         const { message } = host.receive(raw.toString());
@@ -400,8 +443,12 @@ export async function startReferenceControlPlane(options: ReferenceControlPlaneO
           // One live connection per credential: the newest replaces the older one.
           live.get(credentialId)?.socket.close(1008, "replaced by a newer connection");
           live.set(credentialId, runner);
+          const localServers = message.payload.capabilities.includes(HCP_LOCAL_SERVERS_CAPABILITY);
+          runner.takesEvents = localServers && message.payload.capabilities.includes(HCP_LOCAL_SERVER_EVENTS_CAPABILITY);
           host.accept({ protocol_version: HCP_VERSION, heartbeat_interval_seconds: heartbeatIntervalSeconds,
-            ...(message.payload.capabilities.includes(HCP_LOCAL_SERVERS_CAPABILITY) ? { local_servers: true as const } : {}) });
+            ...(localServers ? { local_servers: true as const } : {}), ...(runner.takesEvents ? { local_server_events: true as const } : {}) });
+          // The runner keeps the set it was last sent, so it gets the current one on every connection.
+          if (runner.takesEvents) sendSubscriptions(credentialId, runner).catch((error: unknown) => console.error(error));
         } else if (message.type === "host.local_servers.updated") {
           const first = !runner.localServers;
           runner.localServers = message.payload;
@@ -410,6 +457,11 @@ export async function startReferenceControlPlane(options: ReferenceControlPlaneO
             deliverLocalCall(runner, call).catch((error: unknown) => console.error(error));
         } else if (message.type === "host.local_servers.call_result") {
           store.saveLocalOutcome(credentialId, message.payload.call_id, message.payload.outcome);
+        } else if (message.type === "host.local_servers.events") {
+          if (!runner.localServers) throw new Error("Events arrived before the list of local servers.");
+          // Stored first, then confirmed: the runner deletes what is confirmed.
+          store.saveLocalEvents(credentialId, runner.localServers.state_id, message.payload.items);
+          host.commitLocalEvents({ through_sequence: message.payload.items.at(-1)!.sequence });
         } else if (message.type === "host.capabilities.updated") {
           runner.capabilities = message.payload;
           runner.folders = message.payload.workspaces.map(({ id, path }) => ({ id, path }));

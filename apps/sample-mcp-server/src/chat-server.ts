@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { McpServer } from "@modelcontextprotocol/server";
-import { EventsExtension } from "@modelcontextprotocol/server/ext/events";
+import { EventsError, EventsExtension } from "@modelcontextprotocol/server/ext/events";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
 
@@ -17,7 +17,7 @@ import { z } from "zod";
  *   chat-server                         serve MCP on stdin and stdout; a runner starts this
  *   chat-server signin <name>           sign in, or switch to another account
  *   chat-server signout
- *   chat-server receive <chat> <text>   pretend that somebody sent a message
+ *   chat-server receive <chat> <text>   pretend that somebody sent a message to the signed-in account
  *
  * All commands use the same folder: `--home <folder>`, else SAMPLE_CHAT_HOME, else the current folder.
  */
@@ -29,6 +29,7 @@ const accountSchema = z.object({ id: z.string().min(1), label: z.string().min(1)
 const messageSchema = z.object({ id: z.string(), chat: z.string(), text: z.string(), sent_at: z.string() }).strict();
 export type ChatAccount = z.infer<typeof accountSchema>;
 export type ChatMessage = z.infer<typeof messageSchema>;
+const receivedSchema = messageSchema.extend({ account: z.string() }).strict();
 
 /** The service's saved data. The sign-in command and the running server meet only here. */
 export class ChatHome {
@@ -57,10 +58,15 @@ export class ChatHome {
 
   signOut(): void { rmSync(this.loginPath, { force: true }); }
 
-  received(): ChatMessage[] { return this.#read("received"); }
-  receive(chat: string, text: string): ChatMessage { return this.#append("received", chat, text); }
-  sent(): ChatMessage[] { return this.#read("sent"); }
-  send(chat: string, text: string): ChatMessage { return this.#append("sent", chat, text); }
+  /** Only the messages of this account: two people may use this computer in turn. */
+  received(account: ChatAccount): ChatMessage[] { return this.#read("received", receivedSchema).filter((message) => message.account === account.id); }
+  receive(account: ChatAccount, chat: string, text: string): void { this.#append("received", { ...newMessage(chat, text), account: account.id }); }
+  sent(): ChatMessage[] { return this.#read("sent", messageSchema); }
+  send(chat: string, text: string): ChatMessage {
+    const message = newMessage(chat, text);
+    this.#append("sent", message);
+    return message;
+  }
 
   #secret(): string {
     const path = join(this.#folder, "secret");
@@ -68,17 +74,19 @@ export class ChatHome {
     return readFileSync(path, "utf8");
   }
 
-  #read(list: "received" | "sent"): ChatMessage[] {
+  #read<T>(list: "received" | "sent", schema: z.ZodType<T>): T[] {
     const path = join(this.#folder, `${list}.jsonl`);
     if (!existsSync(path)) return [];
-    return readFileSync(path, "utf8").split("\n").filter(Boolean).map((line) => messageSchema.parse(JSON.parse(line)));
+    return readFileSync(path, "utf8").split("\n").filter(Boolean).map((line) => schema.parse(JSON.parse(line)));
   }
 
-  #append(list: "received" | "sent", chat: string, text: string): ChatMessage {
-    const message = { id: crypto.randomUUID(), chat, text, sent_at: new Date().toISOString() };
+  #append(list: "received" | "sent", message: ChatMessage | z.infer<typeof receivedSchema>): void {
     appendFileSync(join(this.#folder, `${list}.jsonl`), `${JSON.stringify(message)}\n`, { mode: 0o600 });
-    return message;
   }
+}
+
+function newMessage(chat: string, text: string): ChatMessage {
+  return { id: crypto.randomUUID(), chat, text, sent_at: new Date().toISOString() };
 }
 
 const NOT_SIGNED_IN = "Not signed in. Run `chat-server signin <name>` on this computer.";
@@ -89,15 +97,20 @@ function createChatServer(home: ChatHome): McpServer {
     description: "Somebody sent a message to this account.",
     inputSchema: z.object({ chat: z.string().optional().describe("Only this chat. Leave out for all chats.") }),
     payloadSchema: z.object({ chat: z.string(), text: z.string() }),
-    // The cursor is a position in the saved list, so messages that arrive while the server is down are not lost.
+    // The cursor is a position in the saved list of one account. Messages that arrive while the server is down are
+    // not lost, and after somebody else was signed in the first account continues where it stopped.
     check: (context, { chat }, cursor) => {
-      const all = home.received();
-      const start = cursor === null ? all.length : Number(cursor);
+      const account = home.account();
+      if (!account) throw new EventsError("forbidden", NOT_SIGNED_IN);
+      const all = home.received(account);
+      const [owner, position] = cursor?.split(":") ?? [account.id, String(all.length)];
+      if (owner !== account.id) throw new EventsError("forbidden", "Another account is signed in.");
+      const start = Number(position);
       const end = Math.min(all.length, start + (context.maxEvents ?? 100));
       return {
         events: all.slice(start, end).filter((message) => chat === undefined || message.chat === chat)
           .map((message) => ({ eventId: message.id, timestamp: message.sent_at, data: { chat: message.chat, text: message.text } })),
-        cursor: String(end),
+        cursor: `${account.id}:${end}`,
         hasMore: end < all.length,
       };
     },
@@ -131,7 +144,8 @@ function createChatServer(home: ChatHome): McpServer {
   });
 
   server.registerTool("list_chats", { description: "List the chats of this account, and how many messages it has sent.", inputSchema: z.object({}) }, () => {
-    const chats = [...new Set([...home.received(), ...home.sent()].map((message) => message.chat))].sort();
+    const account = home.account();
+    const chats = [...new Set([...(account ? home.received(account) : []), ...home.sent()].map((message) => message.chat))].sort();
     const structuredContent = { chats, sent_count: home.sent().length };
     return { content: [{ type: "text", text: JSON.stringify(structuredContent) }], structuredContent };
   });
@@ -162,10 +176,13 @@ export function main(argv: string[] = process.argv.slice(2)): number {
       home.signOut();
       console.log("Signed out.");
       return 0;
-    case "receive":
+    case "receive": {
       if (!values[0] || !values[1]) break;
-      home.receive(values[0], values[1]);
+      const account = home.account();
+      if (!account) { console.error(NOT_SIGNED_IN); return 1; }
+      home.receive(account, values[0], values[1]);
       return 0;
+    }
   }
   console.error(usage);
   return 1;

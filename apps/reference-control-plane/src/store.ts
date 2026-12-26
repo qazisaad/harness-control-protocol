@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
-import { HCP_LOCAL_CALL_RECEIPT_MS, type HcpLocalToolCallPayload, type LocalToolCallOutcome } from "@harness-control/protocol";
+import { HCP_LOCAL_CALL_RECEIPT_MS, type HcpLocalToolCallPayload, type LocalEventItem, type LocalSubscription, type LocalToolCallOutcome } from "@harness-control/protocol";
 
 /**
  * Durable control-plane state: pairing requests, machines (credentials) and one-time
@@ -48,6 +48,9 @@ export type LocalCall = {
   cancel_requested: boolean;
   outcome: LocalToolCallOutcome | null;
 };
+
+/** `id` grows with each stored item, so a reader can ask for what came after the last one it saw. */
+export type StoredLocalEvent = { id: number; item: LocalEventItem };
 
 export class StoreRefusal extends Error {
   constructor(readonly status: 400 | 401 | 403 | 404 | 409 | 410, message: string) {
@@ -107,6 +110,20 @@ export class ControlPlaneStore {
         outcome TEXT,
         created_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS local_subscriptions (
+        credential_id TEXT NOT NULL REFERENCES machines(credential_id),
+        subscription_id TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        PRIMARY KEY (credential_id, subscription_id)
+      );
+      CREATE TABLE IF NOT EXISTS local_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        credential_id TEXT NOT NULL REFERENCES machines(credential_id),
+        subscription_id TEXT NOT NULL,
+        identity TEXT NOT NULL,
+        item TEXT NOT NULL,
+        UNIQUE (credential_id, subscription_id, identity)
+      );
     `);
   }
 
@@ -154,18 +171,13 @@ export class ControlPlaneStore {
     const proofSecret = secret();
     const machine: Machine = { credential_id: secret(), runner_id: pairing.runner_id, host_id: pairing.host_id,
       owner_user_id: pairing.owner_user_id!, credential_generation: 1, revoked_at: null };
-    this.#db.exec("BEGIN IMMEDIATE");
-    try {
+    this.#atomically(() => {
       const consumed = this.#db.prepare(`UPDATE pairings SET state = 'consumed' WHERE request_id = ? AND state = 'approved'`).run(input.request_id);
       if (consumed.changes !== 1) throw new StoreRefusal(410, "Pairing was already used. Start a new pairing request.");
       this.#db.prepare(`INSERT INTO machines (credential_id, credential_hash, proof_secret, runner_id, host_id, owner_user_id, credential_generation, created_at)
         VALUES (?, ?, ?, ?, ?, ?, 1, ?)`).run(machine.credential_id, sha256(credentialSecret), proofSecret, machine.runner_id,
         machine.host_id, machine.owner_user_id, Date.now());
-      this.#db.exec("COMMIT");
-    } catch (error) {
-      this.#db.exec("ROLLBACK");
-      throw error;
-    }
+    });
     return { machine, credentialSecret, proofSecret };
   }
 
@@ -250,6 +262,49 @@ export class ControlPlaneStore {
     this.#db.prepare(`UPDATE local_calls SET outcome = ? WHERE credential_id = ? AND outcome IS NULL AND (state_id IS NOT ? OR created_at < ?)`)
       .run(JSON.stringify(unknown), credentialId, stateId ?? null, Date.now() - HCP_LOCAL_CALL_RECEIPT_MS);
     return this.#db.prepare(`SELECT * FROM local_calls WHERE credential_id = ? AND outcome IS NULL ORDER BY created_at`).all(credentialId).map(localCallFromRow);
+  }
+
+  /** Replaces the full set of wanted events of one machine. */
+  setLocalSubscriptions(credentialId: string, subscriptions: LocalSubscription[]): void {
+    this.#atomically(() => {
+      this.#db.prepare(`DELETE FROM local_subscriptions WHERE credential_id = ?`).run(credentialId);
+      const insert = this.#db.prepare(`INSERT INTO local_subscriptions (credential_id, subscription_id, payload) VALUES (?, ?, ?)`);
+      for (const subscription of subscriptions) insert.run(credentialId, subscription.subscription_id, JSON.stringify(subscription));
+    });
+  }
+
+  localSubscriptions(credentialId: string): LocalSubscription[] {
+    return this.#db.prepare(`SELECT payload FROM local_subscriptions WHERE credential_id = ? ORDER BY rowid`).all(credentialId)
+      .map((row) => JSON.parse(String(row.payload)) as LocalSubscription);
+  }
+
+  /**
+   * Stores each item once. A lost connection repeats items: an event is known by its `event_id`, and a gap, which has
+   * none, by its place in the runner's saved state. Items of a subscription this app no longer has are dropped.
+   */
+  saveLocalEvents(credentialId: string, stateId: string, items: LocalEventItem[]): void {
+    this.#atomically(() => {
+      const insert = this.#db.prepare(`INSERT OR IGNORE INTO local_events (credential_id, subscription_id, identity, item)
+        SELECT credential_id, subscription_id, ?, ? FROM local_subscriptions WHERE credential_id = ? AND subscription_id = ?`);
+      for (const item of items) insert.run(item.kind === "event" ? `event:${item.event_id}` : `gap:${stateId}:${item.sequence}`,
+        JSON.stringify(item), credentialId, item.subscription_id);
+    });
+  }
+
+  localEvents(credentialId: string, after: number): StoredLocalEvent[] {
+    return this.#db.prepare(`SELECT id, item FROM local_events WHERE credential_id = ? AND id > ? ORDER BY id LIMIT 500`).all(credentialId, after)
+      .map((row) => ({ id: Number(row.id), item: JSON.parse(String(row.item)) as LocalEventItem }));
+  }
+
+  #atomically(change: () => void): void {
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      change();
+      this.#db.exec("COMMIT");
+    } catch (error) {
+      this.#db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   #machineWithHash(credentialId: string): (Machine & { credential_hash: string }) | undefined {
