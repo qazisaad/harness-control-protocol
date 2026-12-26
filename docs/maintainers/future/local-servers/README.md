@@ -21,7 +21,7 @@ This document is the only owner of the wire contract. Apps link to it instead of
 
 - One server shared by several app connections. Until then a server that allows one login, such as a chat account, belongs in one connection's configuration.
 - Local servers on restricted (shared) runners. `restricted_export` keeps refusing them. This needs its own permission and isolation review.
-- Setup codes shown inside the app.
+- Sign-in codes shown inside the app; see [Sign-in](#sign-in). This is the first addition after both slices.
 - Starting, stopping or signing in to a server through a runner command. The runner has no local control channel today.
 - Servers that only support polling for events, remote (HTTP) servers, and an SDK webhook forwarder.
 - A background service on Windows. Local servers run while the runner runs.
@@ -58,7 +58,19 @@ class LocalServerConfig(BaseModel):          # runner config: local_servers
     allowed_events: list[str] = []           # none unless the owner lists them
 ```
 
-The owner edits this configuration and restarts the runner to apply it. Removing a server is how they stop it. Signing in uses the server's own command or instructions, which it can report in `message`.
+The owner edits this configuration and restarts the runner to apply it. Removing a server is how they stop it. Signing in is described under [Sign-in](#sign-in).
+
+Example for a chat server:
+
+```python
+LocalServerConfig(
+    id="chat",
+    label="My chat",
+    command="my-chat-mcp",
+    allowed_tools=["send_message", "list_chats"],
+    allowed_events=["message_received"],
+)
+```
 
 `mcp_stdio_profiles` stay as they are. They are tied to a workspace and a coding session; these are not.
 
@@ -226,6 +238,28 @@ A subscription that is not rejected is active whenever its server is `ready`.
 - One server failing never affects the connection, coding sessions or other servers.
 - A tool list change updates the report. Saved descriptions are the last known ones, so an app can still show them.
 
+### Sign-in
+
+The server owns its login, whatever form it takes: a QR code, a one-time code or a link. The runner only reports the state.
+
+1. The server starts without a login and reports `needs_setup`. Its `message` says what to do, such as which command to run or which local page to open.
+2. The server shows the code itself, on that computer. It cannot print it to standard output, which carries MCP messages.
+3. After sign-in the server saves its login and reports `ready` with the account. No runner restart is needed.
+4. If the login ends later, the server reports `needs_setup` again.
+
+A code must never appear in `message`, because apps save and show it.
+
+**Later: the same codes inside the app.** One generic shape covers the three forms:
+
+```python
+class SetupPrompt(BaseModel):
+    kind: Literal["qr", "code", "link"]
+    value: str
+    expires_at: datetime
+```
+
+It is not part of `local_servers_v1`. The message that carries it is designed when this is built, within these limits: a code is sent only while the owner has the sign-in screen open, shown only to the owner, dropped when it expires, and never saved in state, reports, logs or history.
+
 ### Account lock
 
 A login can change on the computer without the app knowing: someone signs out and signs in with another number or address. The lock makes sure a call or subscription is only used with the account it was made for.
@@ -290,6 +324,16 @@ A server for a chat service also has to:
 
 A program that offers only tools still works for tools. To also get events or the lock, the missing parts are added in that server or in a small MCP server in front of it, never in the runner.
 
+### Sample chat server
+
+`apps/sample-chat-server` is a stdio MCP server that imitates a chat service without any network or real account. It is the test server for both slices and the example for people who write their own. It offers:
+
+- sign-in with a code on a local page, sign-out, and a switch to a second account;
+- `send_message` and `list_chats`, with a saved count of sent messages, so a test can prove that a call ran once;
+- `message_received` with a chat filter and an option to include its own messages (off by default), so a test can cover reply loops.
+
+It is separate from `apps/sample-mcp-server`, which stays the example for proof-of-possession and coding-session tools.
+
 ## Code ownership
 
 | Responsibility | Owner |
@@ -303,8 +347,8 @@ An older runner refuses a state file that uses the new sections. That is the exi
 
 ## Slices and acceptance
 
-1. **Servers and tool calls.** The reference control plane lists a server, calls a tool and shows its outcome. Tests: kill the runner between steps 2 and 3, drop the connection before the result, resend while the call runs, cancel before the call arrives, change a tool, every row of the account table, a server that keeps crashing, large result, new pairing.
-2. **Events.** First check the MCP Events messages and the sign-in steps against a real server; the extension is still beta. Tests: event while asleep, crash before send, crash before confirmation, full outbox, lost state file, subscription removed while asleep, a confirmation held back while calls and heartbeats continue.
+1. **Servers and tool calls.** Built against the sample chat server. First check that one real chat server can also sign in this way. The reference control plane lists a server, calls a tool and shows its outcome. Tests: kill the runner between steps 2 and 3, drop the connection before the result, resend while the call runs, cancel before the call arrives, change a tool, every row of the account table, a server that keeps crashing, sign-in and sign-out, large result, new pairing.
+2. **Events.** First check the MCP Events messages against a real server; the extension is still beta. Tests: event while asleep, crash before send, crash before confirmation, full outbox, lost state file, subscription removed while asleep, a confirmation held back while calls and heartbeats continue.
 
 Each slice is done only when its tests pass with the packaged runner, and one real computer has gone through sleep, network loss and restart.
 
