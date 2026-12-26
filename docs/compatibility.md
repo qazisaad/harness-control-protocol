@@ -43,7 +43,7 @@ The native Codex/Claude drivers replace the old completion-only CLI paths. Their
 
 ## Runner Compatibility
 
-### Next version
+### 0.16.0
 
 The messages `host.local_servers.updated`, `call`, `call_result` and `cancel`, and the optional field `host.accepted.local_servers`, change the generated message schema, so `protocol_schema_sha256` changes. Control planes that pin the digest must update their pin and runner install command together with their runners. A control plane that does not opt in receives none of these messages. Once a runner has `local_servers` configured, earlier runners refuse its state file, so a rollback starts with a new, empty state file. Keep the old one: it holds the outcomes of recent calls. A runner without local servers saves nothing new. See [local servers](local-servers.md).
 
