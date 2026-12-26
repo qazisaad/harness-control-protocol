@@ -275,7 +275,7 @@ A subscription that is not rejected is active whenever its server is `ready`. Th
 - The first wait returns only after the server has worked for one minute, so a server that fails after a few seconds does not restart in a fast loop.
 - A server runs in its own process group and holds a lock file. After a runner is killed, the next runner waits until the old server is gone. Windows has no such lock.
 - A server's own output stays in its private folder on the computer and is never sent, because it can hold a sign-in code.
-- A change while the connection sleeps does not wake it. The app gets the current list when it connects.
+- A change while the connection sleeps wakes it, after up to one second to batch. Without this, an app would show "Sign in needed" long after the person signed in. The connection does not go to sleep while a server is `starting`.
 - A dead network link is noticed: the runner sends a WebSocket ping with each heartbeat and reconnects after two intervals without any answer. This holds for the whole connection, not only for local servers.
 - A tool list change updates the report. Saved descriptions are the last known ones, so an app can still show them.
 

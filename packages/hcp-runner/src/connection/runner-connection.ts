@@ -129,8 +129,8 @@ export type RunnerConnectionOptions = {
 
 /** As long as one pairing or token request may take. */
 const HANDSHAKE_TIMEOUT_MS = 15_000;
-/** Events that arrive close together wake a sleeping connection once and travel in one message. */
-const EVENT_WAKE_DELAY_MS = 1_000;
+/** Events and status changes that come close together wake a sleeping connection once and travel together. */
+const LOCAL_WAKE_DELAY_MS = 1_000;
 
 export class RunnerConnection {
   readonly #config: RunnerConfig;
@@ -184,9 +184,9 @@ export class RunnerConnection {
   #unsubscribeLocalEvents: (() => void) | undefined;
   /** The last sequence of the one events message the host has not confirmed on this connection. */
   #unconfirmedEvents: number | undefined;
-  /** The host took events when it was last connected, so a new one may wake a sleeping connection. */
-  #hostTakesEvents = false;
-  #eventWakeTimer: NodeJS.Timeout | undefined;
+  /** What the host asked for when it was last connected, so news about it may wake a sleeping connection. */
+  #hostTakes = { localServers: false, events: false };
+  #localWakeTimer: NodeJS.Timeout | undefined;
 
   constructor(options: RunnerConnectionOptions) {
     this.#config = options.config;
@@ -246,7 +246,7 @@ export class RunnerConnection {
       setImmediate(() => {this.#publishCapabilities().catch((error: unknown) =>
         this.#onLog(error instanceof Error ? error.message : "Could not publish the provider login change."));});
     });
-    this.#unsubscribeLocalServers ??= this.#localServers.subscribe(() => this.#publishLocalServers());
+    this.#unsubscribeLocalServers ??= this.#localServers.subscribe(() => this.#publishOrWake());
     this.#unsubscribeLocalEvents ??= this.#localServers.onEvent(() => this.#deliverOrWake());
     this.#localServers.start();
     this.#subscribeDemand();
@@ -325,7 +325,7 @@ export class RunnerConnection {
     this.#unsubscribeAuthentication?.(); this.#unsubscribeAuthentication = undefined;
     this.#unsubscribeLocalServers?.(); this.#unsubscribeLocalServers = undefined;
     this.#unsubscribeLocalEvents?.(); this.#unsubscribeLocalEvents = undefined;
-    clearTimeout(this.#eventWakeTimer); this.#eventWakeTimer = undefined;
+    clearTimeout(this.#localWakeTimer); this.#localWakeTimer = undefined;
     try {
       const closed = await Promise.allSettled([this.#localServers.close(),
         this.#accountUsage.close().then(() => this.#harnessSessions.close())]);
@@ -551,9 +551,10 @@ export class RunnerConnection {
     // as it would on a connection that never closed. Probing every agent takes seconds, and the work
     // that woke this runner waits for this message.
     const known = this.#providerStatuses;
-    this.#hostTakesEvents = envelope.payload.local_server_events === true && !this.#config.restricted_export;
-    if (envelope.payload.local_servers && !this.#config.restricted_export) {
-      this.#publishedLocalServers = { json: "", events: this.#hostTakesEvents };
+    const allowed = !this.#config.restricted_export;
+    this.#hostTakes = { localServers: allowed && envelope.payload.local_servers === true, events: allowed && envelope.payload.local_server_events === true };
+    if (this.#hostTakes.localServers) {
+      this.#publishedLocalServers = { json: "", events: this.#hostTakes.events };
       this.#publishLocalServers();
       this.#sendLocalEvents();
     }
@@ -924,10 +925,20 @@ export class RunnerConnection {
   /** A connection that is lost or still opening sends what is saved once the host accepts it. */
   #deliverOrWake(): void {
     if (!this.#idle) this.#sendLocalEvents();
-    else if (this.#hostTakesEvents) this.#eventWakeTimer ??= setTimeout(() => {
-      this.#eventWakeTimer = undefined;
+    else if (this.#hostTakes.events) this.#wakeSoon();
+  }
+
+  /** Somebody may be looking at "Sign in needed" while they sign in, so a change is not kept until the next work. */
+  #publishOrWake(): void {
+    if (!this.#idle) this.#publishLocalServers();
+    else if (this.#hostTakes.localServers) this.#wakeSoon();
+  }
+
+  #wakeSoon(): void {
+    this.#localWakeTimer ??= setTimeout(() => {
+      this.#localWakeTimer = undefined;
       this.#wakeFromIdle();
-    }, EVENT_WAKE_DELAY_MS);
+    }, LOCAL_WAKE_DELAY_MS);
   }
 
   #publishLocalServers(): void {
@@ -998,7 +1009,7 @@ export class RunnerConnection {
 
   #checkIdle(): void {
     const pending = [...this.#commandRecords.values(), ...this.#localActionRecords.values()].some(record => record.outcome === "pending");
-    if (!this.#accepted || !this.#demandReady || this.#demandPending || this.#messageTasks || this.#unconfirmedEvents !== undefined || pending || this.#harnessSessions.hasActiveWork()) {this.#lastActivity = Date.now(); return;}
+    if (!this.#accepted || !this.#demandReady || this.#demandPending || this.#messageTasks || this.#unconfirmedEvents !== undefined || (this.#hostTakes.localServers && this.#localServers.starting) || pending || this.#harnessSessions.hasActiveWork()) {this.#lastActivity = Date.now(); return;}
     if (Date.now() - this.#lastActivity < this.#idleMs) return;
     this.#idle = true;
     this.#stopReconnect(); this.#stopHeartbeat();

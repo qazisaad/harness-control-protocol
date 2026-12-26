@@ -110,6 +110,9 @@ export class LocalServers {
 
   commitEvents(throughSequence: number): void {this.#outbox.commit(throughSequence);}
 
+  /** A server is about to report that it is ready or why it is not. */
+  get starting(): boolean {return [...this.#servers.values()].some(server => server.report.state === "starting");}
+
   hasRunningCalls(): boolean {return this.#running.size > 0;}
 
   /** Runs a new call once. A known call is answered from what was saved, whatever has changed since. */

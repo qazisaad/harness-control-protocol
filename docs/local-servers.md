@@ -160,7 +160,7 @@ A new `state_id` also means that events may be missing: the runner lost its save
 
 **Show a subscription that does not work.** A subscription in `rejected_subscriptions` is not active; `message` says why. The runner tries again by itself. If the event or the account changed, let a person check it and make a new subscription. The list is empty while a server is not `ready`. A subscription for a server that is not in the list at all is not saved: send the set again when the server appears.
 
-A sleeping runner connects by itself when an event arrives, so your app does not have to wake it.
+A sleeping runner connects by itself when an event arrives or the state of a server changes, so your app does not have to wake it.
 
 ## For server authors
 

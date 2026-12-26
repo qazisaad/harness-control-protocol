@@ -12,7 +12,7 @@ import {RunnerConnection} from "./index.js";
 const fixture = fileURLToPath(new URL("../../test-fixtures/local-server.mjs", import.meta.url));
 
 /** A host and a runner with one scripted local server. The runner may sleep as soon as it is idle. */
-async function connected(accepted: {local_servers?: true; local_server_events?: true; heartbeat_interval_seconds?: number}, control: unknown = {}) {
+async function connected(accepted: {local_servers?: true; local_server_events?: true; heartbeat_interval_seconds?: number}, control: unknown = {}, startSeconds = 0) {
   const directory = mkdtempSync(join(tmpdir(), "hcp-local-connection-"));
   mkdirSync(join(directory, "one"));
   writeFileSync(join(directory, "one", "control.json"), JSON.stringify(control));
@@ -33,7 +33,8 @@ async function connected(accepted: {local_servers?: true; local_server_events?: 
     });
   });
   const config = RunnerConfigSchema.parse({runner_id: "runner", control_plane_url: `ws://127.0.0.1:${address.port}`,
-    local_servers: [{id: "one", label: "One", command: process.execPath, args: [fixture], allowed_events: ["noted"]}]});
+    local_servers: [{id: "one", label: "One", ...(startSeconds ? {command: "/bin/sh", args: ["-c", `sleep ${startSeconds}; exec "$0" "$1"`, process.execPath, fixture]}
+      : {command: process.execPath, args: [fixture]}), allowed_events: ["noted"]}]});
   const connection = new RunnerConnection({config, runnerVersion: "test", localServersDirectory: directory, idleMs: 300, reconnect: {initialDelayMs: 20},
     demandSource: {subscribe: update => {update({generation: 0, pending: false}); return () => undefined;}}});
   await connection.connect();
@@ -45,6 +46,7 @@ async function connected(accepted: {local_servers?: true; local_server_events?: 
     throw new Error(`The expected message did not arrive after ${received.map(message => message.type).join(", ")}.`);
   };
   return {received, closes, next, connections: () => connections,
+    status: (status: unknown) => writeFileSync(join(directory, "one", "control.json"), JSON.stringify({status})),
     /** The network fails: no goodbye. */
     drop: () => {socket!.terminate();},
     happen: (...ids: string[]) => appendFileSync(join(directory, "one", "events.log"), ids.map(id => `${JSON.stringify({id, text: id})}\n`).join("")),
@@ -146,6 +148,27 @@ test("a host that asked only for local servers gets no event fields, and cannot 
     host.send(subscribe);
     const nack = await host.next(() => host.received.find(message => message.type === "hcp.command.nack"));
     assert.ok(nack.type === "hcp.command.nack" && nack.payload.command_id === subscribe.id && nack.payload.error.code === "local_server_events_not_enabled");
+  } finally {await host.close();}
+});
+
+test("signing in while the connection sleeps reaches the host without other work", async () => {
+  const host = await connected({local_servers: true}, {status: {state: "needs_setup", message: "Scan the code."}});
+  try {
+    await host.next(() => reports(host.received).find(server => server.state === "needs_setup"));
+    assert.equal(await host.next(() => host.closes[0]), 4001);
+    host.status({state: "ready", account: {id: "a", label: "Work"}});
+    const ready = await host.next(() => reports(host.received).find(server => server.state === "ready"));
+    assert.deepEqual([ready.account?.id, host.connections()], ["a", 2]);
+    // Nothing else happens, so it sleeps again.
+    assert.equal(await host.next(() => host.closes[1]), 4001);
+  } finally {await host.close();}
+});
+
+test("the connection stays open while a server is still starting", async () => {
+  const host = await connected({local_servers: true}, {}, 1);
+  try {
+    await host.next(() => reports(host.received).find(server => server.state === "ready"));
+    assert.equal(host.connections(), 1);
   } finally {await host.close();}
 });
 
