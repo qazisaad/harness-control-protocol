@@ -111,6 +111,8 @@ export const LocalServerConfigSchema = z.object({
   cwd: z.string().refine(isAbsolute, "Use an absolute folder path").optional(),
   /** Absent means every tool the server offers. */
   allowed_tools: z.array(z.string().min(1)).optional(),
+  /** Events leave the computer without a call, so none are allowed unless the owner lists them. */
+  allowed_events: z.array(z.string().min(1)).default([]),
 }).strict();
 
 export type LocalServerConfig = z.infer<typeof LocalServerConfigSchema>;

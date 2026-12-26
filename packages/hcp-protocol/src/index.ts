@@ -61,6 +61,8 @@ import { z } from "zod";
 
 import {
   hcpLocalServersUpdatedPayloadSchema, hcpLocalToolCallCancelPayloadSchema, hcpLocalToolCallPayloadSchema, hcpLocalToolCallResultPayloadSchema,
+  hcpLocalEventsCommittedPayloadSchema, hcpLocalEventsPayloadSchema, hcpLocalSubscriptionsPayloadSchema,
+  type HcpLocalEventsCommittedPayload, type HcpLocalEventsPayload, type HcpLocalSubscriptionsPayload,
   type HcpLocalServersUpdatedPayload, type HcpLocalToolCallCancelPayload, type HcpLocalToolCallPayload, type HcpLocalToolCallResultPayload,
 } from "./local-servers.js";
 export * from "./local-servers.js";
@@ -92,6 +94,9 @@ export const HOST_LIFECYCLE_MESSAGE_TYPES = [
   "host.local_servers.call",
   "host.local_servers.call_result",
   "host.local_servers.cancel",
+  "host.local_servers.subscribe",
+  "host.local_servers.events",
+  "host.local_servers.events_committed",
 ] as const;
 
 export const CONTROL_PLANE_COMMAND_MESSAGE_TYPES = [
@@ -303,6 +308,11 @@ export type HcpHostAcceptedPayload = {
    * the `local_servers_v1` capability; omit it to receive no local-server messages.
    */
   local_servers?: true;
+  /**
+   * Opt-in: receive events of those servers. Needs `local_servers`. Send it only to a runner whose hello lists the
+   * `local_server_events_v1` capability; omit it to receive no events and no event fields.
+   */
+  local_server_events?: true;
   resume?: HostResumeCursor;
 };
 
@@ -1304,9 +1314,12 @@ export const hcpHostAcceptedPayloadSchema = z
     machine_health_interval_seconds: z.number().int().min(60).max(86_400).optional(),
     provider_authentication: z.literal(true).optional(),
     local_servers: z.literal(true).optional(),
+    local_server_events: z.literal(true).optional(),
     resume: hcpHostResumeCursorSchema.optional(),
   })
-  .strict();
+  .strict()
+  .refine(accepted => !accepted.local_server_events || accepted.local_servers, "local_server_events needs local_servers.")
+  .meta({ dependentRequired: { local_server_events: ["local_servers"] } });
 
 export const hcpHostRejectedPayloadSchema = z
   .object({
@@ -3581,6 +3594,9 @@ export const hcpLocalServersUpdatedMessageSchema = hcpTypedEnvelopeSchema("host.
 export const hcpLocalToolCallMessageSchema = hcpTypedEnvelopeSchema("host.local_servers.call", hcpLocalToolCallPayloadSchema);
 export const hcpLocalToolCallResultMessageSchema = hcpTypedEnvelopeSchema("host.local_servers.call_result", hcpLocalToolCallResultPayloadSchema);
 export const hcpLocalToolCallCancelMessageSchema = hcpTypedEnvelopeSchema("host.local_servers.cancel", hcpLocalToolCallCancelPayloadSchema);
+export const hcpLocalSubscriptionsMessageSchema = hcpTypedEnvelopeSchema("host.local_servers.subscribe", hcpLocalSubscriptionsPayloadSchema);
+export const hcpLocalEventsMessageSchema = hcpTypedEnvelopeSchema("host.local_servers.events", hcpLocalEventsPayloadSchema);
+export const hcpLocalEventsCommittedMessageSchema = hcpTypedEnvelopeSchema("host.local_servers.events_committed", hcpLocalEventsCommittedPayloadSchema);
 
 export const hcpAccountsReadMessageSchema = hcpTypedEnvelopeSchema("host.accounts.read", hcpAccountsReadPayloadSchema);
 export const hcpAccountsSnapshotMessageSchema = hcpTypedEnvelopeSchema("host.accounts.snapshot", hcpAccountsSnapshotPayloadSchema);
@@ -3601,6 +3617,9 @@ export const hcpMessageSchema = z.discriminatedUnion("type", [
   hcpLocalToolCallMessageSchema,
   hcpLocalToolCallResultMessageSchema,
   hcpLocalToolCallCancelMessageSchema,
+  hcpLocalSubscriptionsMessageSchema,
+  hcpLocalEventsMessageSchema,
+  hcpLocalEventsCommittedMessageSchema,
   hcpCommandAckMessageSchema,
   hcpCommandNackMessageSchema,
   hcpHostHelloMessageSchema,
@@ -3672,6 +3691,9 @@ export type HcpMessage =
   | HcpEnvelope<"host.local_servers.call", HcpLocalToolCallPayload>
   | HcpEnvelope<"host.local_servers.call_result", HcpLocalToolCallResultPayload>
   | HcpEnvelope<"host.local_servers.cancel", HcpLocalToolCallCancelPayload>
+  | HcpEnvelope<"host.local_servers.subscribe", HcpLocalSubscriptionsPayload>
+  | HcpEnvelope<"host.local_servers.events", HcpLocalEventsPayload>
+  | HcpEnvelope<"host.local_servers.events_committed", HcpLocalEventsCommittedPayload>
   | HcpCommandAckMessage
   | HcpCommandNackMessage
   | HcpHostHelloMessage

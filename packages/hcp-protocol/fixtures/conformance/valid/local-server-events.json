@@ -1,0 +1,39 @@
+{
+  "id": "message_local_server_events",
+  "type": "host.local_servers.events",
+  "version": "hcp.v0",
+  "sent_at": "2026-12-26T10:00:00.000Z",
+  "payload": {
+    "items": [
+      {
+        "kind": "event",
+        "sequence": 7,
+        "subscription_id": "sub_1",
+        "event_id": "msg_1",
+        "occurred_at": "2026-12-26T09:59:58.000Z",
+        "data": {
+          "chat": "family",
+          "text": "Hello"
+        }
+      },
+      {
+        "kind": "gap",
+        "sequence": 8,
+        "subscription_id": "sub_1",
+        "reason": "outbox_full"
+      },
+      {
+        "kind": "gap",
+        "sequence": 9,
+        "subscription_id": "sub_1",
+        "reason": "event_too_large"
+      },
+      {
+        "kind": "gap",
+        "sequence": 10,
+        "subscription_id": "sub_1",
+        "reason": "source_gap"
+      }
+    ]
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "id": "message_local_server_events_empty",
+  "type": "host.local_servers.events",
+  "version": "hcp.v0",
+  "sent_at": "2026-12-26T10:00:00.000Z",
+  "payload": {
+    "items": []
+  }
+}

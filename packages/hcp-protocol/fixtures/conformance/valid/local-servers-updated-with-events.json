@@ -1,0 +1,57 @@
+{
+  "id": "message_local_servers_updated_with_events",
+  "type": "host.local_servers.updated",
+  "version": "hcp.v0",
+  "sent_at": "2026-12-26T10:00:00.000Z",
+  "payload": {
+    "state_id": "state_1",
+    "servers": [
+      {
+        "id": "chat",
+        "label": "My chat",
+        "state": "ready",
+        "account": {
+          "id": "acct_1",
+          "label": "Work"
+        },
+        "tools": [],
+        "events": [
+          {
+            "name": "message_received",
+            "description": "Somebody sent a message.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "chat": {
+                  "type": "string"
+                }
+              }
+            },
+            "payload_schema": {
+              "type": "object",
+              "properties": {
+                "chat": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "chat",
+                "text"
+              ]
+            },
+            "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        ],
+        "rejected_subscriptions": [
+          {
+            "subscription_id": "sub_2",
+            "message": "Another account is signed in on this computer."
+          }
+        ]
+      }
+    ]
+  }
+}

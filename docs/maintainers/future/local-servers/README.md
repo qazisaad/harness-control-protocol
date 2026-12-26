@@ -92,7 +92,8 @@ LocalServerConfig(
 
 - The runner lists `local_servers_v1` in `host.hello.capabilities`.
 - The app opts in with `host.accepted.local_servers: true`. Without it the runner sends none of the messages below, and refuses calls.
-- `local_servers_v1` covers slice 1 only: the first four messages, without the events fields. Slice 2 gets its own capability and opt-in, so an app never meets a field it did not ask for.
+- `local_servers_v1` covers slice 1 only: the first four messages, without the events fields.
+- Slice 2 has its own capability, `local_server_events_v1`, and its own opt-in, `host.accepted.local_server_events: true`. It needs `local_servers: true` too. Without it an app never meets an event message or field, and the runner refuses `subscribe`.
 - The new message types change `protocol_schema_sha256`. Protocol, SDK and runner ship together. An app that has not opted in is unaffected.
 
 ## Messages
@@ -103,7 +104,7 @@ LocalServerConfig(
 | `host.local_servers.call` | app → runner | Call one tool |
 | `host.local_servers.call_result` | runner → app | Its saved outcome |
 | `host.local_servers.cancel` | app → runner | Stop a call, or prevent one that has not arrived yet. Answered with `call_result` |
-| `host.local_servers.subscribe` (slice 2) | app → runner | The full set of wanted events |
+| `host.local_servers.subscribe` (slice 2) | app → runner | The full set of wanted events. Answered with `hcp.command.ack` when it is saved, or `hcp.command.nack` |
 | `host.local_servers.events` (slice 2) | runner → app | Events and gaps, in order |
 | `host.local_servers.events_committed` (slice 2) | app → runner | Everything up to here is stored |
 
@@ -119,8 +120,8 @@ class LocalServer(BaseModel):
     message: str | None = None               # why, and what the owner can do; secrets removed
     account: LocalAccount | None = None      # None: the server does not report one now
     tools: list[LocalTool] = []              # last known list, also while not ready
-    events: list[LocalEventType] = []        # slice 2
-    rejected_subscriptions: list[RejectedSubscription] = []   # slice 2
+    events: list[LocalEventType]             # slice 2; both only for an app that opted in to events
+    rejected_subscriptions: list[RejectedSubscription]   # slice 2
 
 class RejectedSubscription(BaseModel):
     subscription_id: str
@@ -176,19 +177,19 @@ class LocalToolCallResult(BaseModel):
     outcome: Completed | NotSent | Unknown
 
 class LocalSubscriptions(BaseModel):
-    items: list[LocalSubscription]
+    items: list[LocalSubscription]           # at most 200, each ID once
 
 class LocalSubscription(BaseModel):
     subscription_id: str
     server_id: str
     event: str
     event_revision: str
-    account_id: str | None = None
-    arguments: dict[str, JsonValue] = {}
+    account_id: str | None = None            # account lock, as in a call
+    arguments: dict[str, JsonValue]
 
 class LocalEvent(BaseModel):
     kind: Literal["event"]
-    sequence: int
+    sequence: int                            # from 1, increasing; may skip numbers
     subscription_id: str
     event_id: str                            # unique within the subscription
     occurred_at: datetime
@@ -201,7 +202,7 @@ class LocalEventGap(BaseModel):
     reason: Literal["outbox_full", "event_too_large", "source_gap"]
 
 class LocalEvents(BaseModel):
-    items: list[LocalEvent | LocalEventGap]
+    items: list[LocalEvent | LocalEventGap]  # 1 to 50
 
 class LocalEventsCommitted(BaseModel):
     through_sequence: int
@@ -335,6 +336,7 @@ The runner compares the `account_id` in the call or subscription with the accoun
 | Arguments | 256 KiB | `invalid_arguments` |
 | Result | 512 KiB | `completed` without the result |
 | Saved results | 16 MiB | oldest results dropped; outcomes kept |
+| Subscriptions of one app | 200 | the message is refused |
 | One event | 256 KiB | gap |
 | One `events` message | 50 items and 512 KiB | the rest waits for the next one |
 | Outbox | 16 MiB | reading pauses; a gap only for event types that cannot resume |

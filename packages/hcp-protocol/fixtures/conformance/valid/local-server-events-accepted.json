@@ -1,0 +1,12 @@
+{
+  "id": "message_local_server_events_accepted",
+  "type": "host.accepted",
+  "version": "hcp.v0",
+  "sent_at": "2026-12-26T10:00:00.000Z",
+  "payload": {
+    "protocol_version": "hcp.v0",
+    "heartbeat_interval_seconds": 30,
+    "local_servers": true,
+    "local_server_events": true
+  }
+}

@@ -7,7 +7,7 @@ describe("RunnerConfigSchema", () => {
   it("accepts local servers, and refuses ids that share a folder, relative folders and restricted exports", () => {
     const base = { runner_id: "runner", control_plane_url: "ws://localhost" };
     const server = { id: "chat", label: "My chat", command: "my-chat-mcp" };
-    assert.deepEqual(RunnerConfigSchema.parse({ ...base, local_servers: [server] }).local_servers, [{ ...server, args: [], env: {} }]);
+    assert.deepEqual(RunnerConfigSchema.parse({ ...base, local_servers: [server] }).local_servers, [{ ...server, args: [], env: {}, allowed_events: [] }]);
     assert.deepEqual(RunnerConfigSchema.parse(base).local_servers, []);
     for (const local_servers of [[server, { ...server, id: "Chat" }], [{ ...server, id: "../chat" }], [{ ...server, id: ".." }], [{ ...server, cwd: "chat" }], [{ ...server, denied_tools: [] }]])
       assert.equal(RunnerConfigSchema.safeParse({ ...base, local_servers }).success, false, JSON.stringify(local_servers));

@@ -1,0 +1,21 @@
+{
+  "id": "message_local_server_subscribe_cursor",
+  "type": "host.local_servers.subscribe",
+  "version": "hcp.v0",
+  "sent_at": "2026-12-26T10:00:00.000Z",
+  "payload": {
+    "items": [
+      {
+        "subscription_id": "sub_1",
+        "server_id": "chat",
+        "event": "message_received",
+        "event_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "account_id": "acct_1",
+        "arguments": {
+          "chat": "family"
+        },
+        "cursor": "12"
+      }
+    ]
+  }
+}
