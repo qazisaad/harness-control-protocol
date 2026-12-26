@@ -1,4 +1,5 @@
 import {Client, ProtocolError, type CallToolResult} from "@modelcontextprotocol/client";
+import {EventsClientExtension} from "@modelcontextprotocol/client/ext/events";
 import {localToolSchema, type LocalAccount, type LocalTool} from "@harness-control/protocol";
 import {z} from "zod";
 import {canonicalHash} from "./canonical.js";
@@ -18,10 +19,12 @@ export type LocalServerStatus = {state: "ready" | "needs_setup"; message?: strin
 export class LocalServerSession {
   readonly #client: Client;
   readonly #transport: LocalServerTransport;
+  readonly events: EventsClientExtension;
   /** Settles when the process has ended. */
   readonly ended: Promise<void>;
 
-  private constructor(client: Client, transport: LocalServerTransport) {
+  private constructor(client: Client, transport: LocalServerTransport, events: EventsClientExtension) {
+    this.events = events;
     this.#client = client;
     this.#transport = transport;
     this.ended = new Promise(resolve => {client.onclose = resolve;});
@@ -37,14 +40,15 @@ export class LocalServerSession {
       stop.throwIfAborted();
       const transport = new LocalServerTransport(options);
       stop.addEventListener("abort", () => {void transport.close();}, {once: true});
-      const client = new Client({name: "hcp-runner", version: runnerVersion}, {versionNegotiation: {mode}, inputRequired: {autoFulfill: false}});
+      const events = new EventsClientExtension();
+      const client = new Client({name: "hcp-runner", version: runnerVersion}, {versionNegotiation: {mode}, inputRequired: {autoFulfill: false}, extensions: [events]});
       try {await client.connect(transport);} catch (error) {
         await transport.close();
         const exited = transport.exit;
         if (mode === "auto" && exited) return undefined;
         throw exited ? new Error(describeExit(exited)) : error;
       }
-      return new LocalServerSession(client, transport);
+      return new LocalServerSession(client, transport, events);
     };
     const session = await connect("auto") ?? await connect("legacy");
     if (!session) throw new Error("The server stopped.");

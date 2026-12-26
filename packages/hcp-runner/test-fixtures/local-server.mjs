@@ -1,7 +1,9 @@
 // A scripted local server. Its behaviour comes from control.json in its folder, which a test may rewrite while it runs.
-// It records its life in processes.log and every call it receives in calls.log.
+// It records its life in processes.log and every call it receives in calls.log. A test makes events by adding lines
+// to events.log: {"id", "text", "bytes"}. Each event type shows them in another way; see below.
 import {appendFileSync, existsSync, readFileSync, watchFile} from "node:fs";
 import {McpServer} from "@modelcontextprotocol/server";
+import {EventsError, EventsExtension} from "@modelcontextprotocol/server/ext/events";
 import {serveStdio} from "@modelcontextprotocol/server/stdio";
 import {z} from "zod";
 
@@ -34,8 +36,26 @@ else if (mode === "old") {
   });
   process.stdin.on("end", () => process.exit(0));
 } else {
+  const happened = () => existsSync("events.log") ? readFileSync("events.log", "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
+  const occurrence = ({id, text, bytes = 0}) => ({eventId: id, timestamp: "2026-12-26T10:00:00Z", data: {text: text ?? "x".repeat(bytes)}});
+  const seenAtStart = happened().length;
   serveStdio(() => {
-    const server = new McpServer({name: "scripted", version: "1"}, {capabilities: {resources: {subscribe: true}}});
+    const events = new EventsExtension({checkIntervalMs: 20, defaultNextPollMs: 20});
+    const inputSchema = z.object({text: z.string().optional()}), payloadSchema = z.object({text: z.string()});
+    const onSubscribe = () => {if (control().refuse) throw new EventsError("forbidden", control().refuse);};
+    const check = ({maxEvents = 100}, {text}, cursor) => {
+      const all = happened(), start = cursor === null ? all.length : Number(cursor), end = Math.min(all.length, start + maxEvents);
+      return {events: all.slice(start, end).map(occurrence).filter(event => text === undefined || event.data.text === text), cursor: String(end), hasMore: end < all.length};
+    };
+    // Continues from a cursor; the same, but only by poll; and one that cannot continue.
+    events.registerEvent("noted", {inputSchema, payloadSchema, onSubscribe, check});
+    events.registerEvent("polled", {inputSchema, payloadSchema, delivery: {push: false}, check});
+    const spoken = events.registerEvent("spoken", {payloadSchema, emitOnly: true, replay: false});
+    let emitted = seenAtStart;
+    watchFile("events.log", {interval: 20}, () => {
+      for (const event of happened().slice(emitted)) {spoken.emit(occurrence(event)); emitted++;}
+    }).unref();
+    const server = new McpServer({name: "scripted", version: "1"}, {capabilities: {resources: {subscribe: true}}, extensions: [events]});
     const uri = "hcp://local-server/status";
     if (mode !== "no-status") server.registerResource("status", uri, {}, () => {
       const {status = {state: "ready"}} = control();
@@ -52,9 +72,10 @@ else if (mode === "old") {
     });
     server.registerTool("other", {description: "x".repeat(control().catalog_bytes ?? 1), inputSchema: z.object({})}, () => ({content: []}));
     watchFile("control.json", {interval: 20}, () => {
-      const {description} = control();
+      const {description, event_field: field, silent} = control();
       if (description) tool.update({description});
-      void server.server.sendResourceUpdated({uri});
+      if (field) events.registerEvent("noted", {inputSchema, payloadSchema: payloadSchema.extend({[field]: z.string().optional()}), onSubscribe, check});
+      if (!silent) void server.server.sendResourceUpdated({uri});
     }).unref();
     return server;
   });

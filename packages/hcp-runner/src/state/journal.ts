@@ -5,7 +5,7 @@ import type {HcpHarnessEventPayload} from "@harness-control/protocol";
 import {z} from "zod";
 
 /** Sections that hold one replaceable record per key. Events are append-only and exits derive from them. */
-const recordSections = ["commandReceipts", "localActionReceipts", "providerSetupReceipts", "mcpReviews", "nativeConversations", "nativeWork", "providerAuthentications", "localCalls", "localServerState"] as const;
+const recordSections = ["commandReceipts", "localActionReceipts", "providerSetupReceipts", "mcpReviews", "nativeConversations", "nativeWork", "providerAuthentications", "localCalls", "localServerState", "localSubscriptions", "localEvents"] as const;
 export type RecordSection = typeof recordSections[number];
 
 const stateChangeSchema = z.discriminatedUnion("op", [
@@ -114,7 +114,7 @@ export class JournaledStateFile {
 }
 
 /** Earlier runners refuse a file that names a section they do not know, so an unused newer section is left out. */
-const newerSections: readonly string[] = ["providerAuthentications", "localCalls", "localServerState"] satisfies RecordSection[];
+const newerSections: readonly string[] = ["providerAuthentications", "localCalls", "localServerState", "localSubscriptions", "localEvents"] satisfies RecordSection[];
 function compatible(state: object): object {
   return Object.fromEntries(Object.entries(state).filter(([name, section]) => !newerSections.includes(name) || Object.keys(section as object).length));
 }

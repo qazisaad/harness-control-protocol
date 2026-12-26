@@ -18,6 +18,8 @@ import {
   harnessNativeWorkRecordSchema,
   isNativeWorkTerminal,
   localToolCallOutcomeSchema, type LocalToolCallOutcome,
+  localEventItemSchema, type LocalEventItem,
+  localSubscriptionSchema, type LocalSubscription,
   harnessNativeGoalRecordSchema,
   harnessApprovalOptionsSchema,
   harnessNativeGoalResultSchema,
@@ -102,11 +104,29 @@ const MAX_LOCAL_RESULT_BYTES = 16 * 1024 * 1024;
 
 const localServerStateSchema = z.object({
   state_id: z.string().min(1),
-  /** The app connection the saved calls belong to. */
+  /** The app connection the saved calls, subscriptions and events belong to. */
   credential_id: z.string().min(1).optional(),
+  /** Of the newest recorded event. It outlives the event, so a sequence is never used twice. */
+  last_sequence: z.number().int().nonnegative().default(0),
 }).strict();
 type LocalServerState = z.infer<typeof localServerStateSchema>;
 const LOCAL_SERVER_STATE_KEY = "current";
+
+const persistedLocalSubscriptionSchema = z.object({
+  subscription: localSubscriptionSchema,
+  /** Where the server continues. Absent: never subscribed yet. Null: this event type cannot resume. */
+  cursor: z.string().nullable().optional(),
+  /** Events recorded since `cursor`. The server repeats them when it continues from there. */
+  recorded: z.array(z.string()),
+}).strict();
+export type PersistedLocalSubscription = z.infer<typeof persistedLocalSubscriptionSchema>;
+/** A server may put many events behind one cursor. The app removes a duplicate beyond this. */
+const MAX_RECORDED_IDS = 1_000;
+
+type Unnumbered<T> = T extends unknown ? Omit<T, "sequence" | "subscription_id"> : never;
+/** An event, or the note that events are missing. `event_id` on a gap names the event it stands for. */
+export type LocalEventRecord = Unnumbered<Extract<LocalEventItem, {kind: "event"}>>
+  | (Unnumbered<Extract<LocalEventItem, {kind: "gap"}>> & {event_id?: string});
 
 type RunnerStateData = {
   version: 1;
@@ -120,6 +140,9 @@ type RunnerStateData = {
   providerAuthentications: Record<string, ProviderAuthenticationRecord>;
   localCalls: Record<string, PersistedLocalCall>;
   localServerState: Record<string, LocalServerState>;
+  localSubscriptions: Record<string, PersistedLocalSubscription>;
+  /** Not confirmed by the app yet. The key is the sequence, so JavaScript itself keeps them in order. */
+  localEvents: Record<string, LocalEventItem>;
   exitedSessions: Record<string, true>;
 };
 
@@ -320,6 +343,8 @@ const runnerStateDataSchema = z
     providerAuthentications: z.record(z.string(), providerAuthenticationRecordSchema).default({}),
     localCalls: z.record(z.string(), persistedLocalCallSchema).default({}),
     localServerState: z.record(z.string(), localServerStateSchema).default({}),
+    localSubscriptions: z.record(z.string(), persistedLocalSubscriptionSchema).default({}),
+    localEvents: z.record(z.string(), localEventItemSchema).default({}),
     exitedSessions: z.record(z.string(), z.literal(true)).default({}),
   })
   .strict();
@@ -377,14 +402,31 @@ export interface RunnerStateStore {
   providerAuthentication(providerInstanceId: string): ProviderAuthenticationRecord | undefined;
   saveProviderAuthentication(record: ProviderAuthenticationRecord): void;
   deleteProviderAuthentication(providerInstanceId: string): void;
-  /** The identity of the saved local calls. Another app connection never sees them: they are cleared and it gets a new identity. */
+  /** The identity of the saved local calls, subscriptions and events. Another app connection never sees them: they are cleared and it gets a new identity. */
   openLocalServerState(credentialId: string | undefined, options: { create: true }): string;
   /** Without `create`, a runner that never had a local server saves nothing, so an earlier runner can still read its state. */
   openLocalServerState(credentialId: string | undefined, options: { create: boolean }): string | undefined;
   getLocalCall(callId: string): PersistedLocalCall | undefined;
   /** Durable when it returns. Leaves the earlier answer in place when it throws. */
   saveLocalCall(callId: string, call: Pick<PersistedLocalCall, "payloadHash" | "outcome">): void;
+  localSubscription(subscriptionId: string): PersistedLocalSubscription | undefined;
+  localSubscriptions(): PersistedLocalSubscription[];
+  /** Replaces the whole set. One that is gone loses its cursor and its events; one that stays keeps both. */
+  setLocalSubscriptions(subscriptions: LocalSubscription[]): void;
+  /** Saves the event and the server's cursor in one write. An event recorded since that cursor is not recorded again. */
+  recordLocalEvent(subscriptionId: string, record: LocalEventRecord, cursor: string | null | undefined): void;
+  /** For a cursor that moved without an event. */
+  saveLocalCursor(subscriptionId: string, cursor: string | null): void;
+  /** Everything the app has not confirmed, oldest first. */
+  localEvents(): LocalEventItem[];
+  readonly localEventBytes: number;
+  commitLocalEvents(throughSequence: number): void;
 }
+
+type LocalSection = "localServerState" | "localCalls" | "localSubscriptions" | "localEvents";
+type Replacement = {[S in LocalSection]: [section: S, key: string, value: RunnerStateData[S][string] | undefined]}[LocalSection];
+
+function jsonBytes(value: unknown): number {return value === undefined ? 0 : Buffer.byteLength(JSON.stringify(value));}
 
 abstract class BaseRunnerStateStore implements RunnerStateStore {
   readonly #eventRetentionPerSession: number;
@@ -395,12 +437,13 @@ abstract class BaseRunnerStateStore implements RunnerStateStore {
   #committedCursorConfirmed = false;
   readonly #receiptRetentionMs: number;
   readonly #now: () => Date;
+  #localEventBytes: number;
   protected data: RunnerStateData;
 
   constructor(data: RunnerStateData, options: RunnerStateStoreOptions) {
     this.data = data;
     // External IDs are dictionary keys, including Object.prototype names.
-    for (const key of ["events", "commandReceipts", "localActionReceipts", "providerSetupReceipts", "mcpReviews", "nativeConversations", "nativeWork", "providerAuthentications", "localCalls", "localServerState", "exitedSessions"] as const)
+    for (const key of ["events", "commandReceipts", "localActionReceipts", "providerSetupReceipts", "mcpReviews", "nativeConversations", "nativeWork", "providerAuthentications", "localCalls", "localServerState", "localSubscriptions", "localEvents", "exitedSessions"] as const)
       this.data[key] = Object.assign(Object.create(null), this.data[key]);
     for (const [id, events] of Object.entries(data.events))
       if (events.some(event => event.event_type === "session.exited")) this.data.exitedSessions[id] = true;
@@ -419,6 +462,7 @@ abstract class BaseRunnerStateStore implements RunnerStateStore {
       throw new Error("receiptRetentionMs must be positive.");
     }
     this.#pruneExpiredReceipts();
+    this.#localEventBytes = Object.values(this.data.localEvents).reduce((sum, item) => sum + jsonBytes(item), 0);
   }
 
   /** Makes one atomic group of changes, already applied to `data`, durable before returning. */
@@ -973,12 +1017,71 @@ abstract class BaseRunnerStateStore implements RunnerStateStore {
     const current = this.data.localServerState[LOCAL_SERVER_STATE_KEY];
     if (!current && !create) return undefined;
     if (current && current.credential_id === credentialId) return current.state_id;
-    const cleared = Object.keys(this.data.localCalls);
-    for (const id of cleared) delete this.data.localCalls[id];
-    const state: LocalServerState = {state_id: randomUUID(), ...(credentialId === undefined ? {} : {credential_id: credentialId})};
-    this.data.localServerState[LOCAL_SERVER_STATE_KEY] = state;
-    this.persist([this.#record("localServerState", LOCAL_SERVER_STATE_KEY), ...cleared.map(id => this.#record("localCalls", id))]);
+    const state: LocalServerState = {state_id: randomUUID(), last_sequence: 0, ...(credentialId === undefined ? {} : {credential_id: credentialId})};
+    this.#replace([["localServerState", LOCAL_SERVER_STATE_KEY, state],
+      ...(["localCalls", "localSubscriptions", "localEvents"] as const).flatMap(section => Object.keys(this.data[section]).map((key): Replacement => [section, key, undefined]))]);
     return state.state_id;
+  }
+
+  /** Replaces or, with undefined, removes records in one durable write. Nothing has changed when it throws. */
+  #replace(replacements: Replacement[]): void {
+    const put = (changes: Replacement[]) => {
+      for (const [section, key, value] of changes) {
+        const records: Record<string, unknown> = this.data[section];
+        if (section === "localEvents") this.#localEventBytes += jsonBytes(value) - jsonBytes(records[key]);
+        if (value === undefined) delete records[key]; else records[key] = value;
+      }
+    };
+    const previous = replacements.map(([section, key]) => [section, key, this.data[section][key]] as Replacement);
+    put(replacements);
+    try {this.persist(replacements.map(([section, key]) => this.#record(section, key)));} catch (error) {put(previous); throw error;}
+  }
+
+  localSubscription(subscriptionId: string): PersistedLocalSubscription | undefined {return this.data.localSubscriptions[subscriptionId];}
+
+  localSubscriptions(): PersistedLocalSubscription[] {return Object.values(this.data.localSubscriptions);}
+
+  setLocalSubscriptions(subscriptions: LocalSubscription[]): void {
+    const kept = new Set(subscriptions.map(subscription => subscription.subscription_id));
+    const removed = Object.keys(this.data.localSubscriptions).filter(id => !kept.has(id));
+    const added = subscriptions.filter(subscription => !this.data.localSubscriptions[subscription.subscription_id]);
+    if (!removed.length && !added.length) return;
+    this.#replace([
+      ...removed.map((id): Replacement => ["localSubscriptions", id, undefined]),
+      ...Object.entries(this.data.localEvents).filter(([, item]) => !kept.has(item.subscription_id)).map(([key]): Replacement => ["localEvents", key, undefined]),
+      ...added.map((subscription): Replacement => ["localSubscriptions", subscription.subscription_id, {subscription, recorded: []}]),
+    ]);
+  }
+
+  recordLocalEvent(subscriptionId: string, record: LocalEventRecord, cursor: string | null | undefined): void {
+    const saved = this.data.localSubscriptions[subscriptionId], state = this.data.localServerState[LOCAL_SERVER_STATE_KEY];
+    if (!saved || !state) throw new Error("This event belongs to no saved subscription.");
+    // `cursor` covers the events before this one. A type that cannot resume never repeats one.
+    const recorded = cursor === saved.cursor ? saved.recorded : [];
+    if (record.event_id !== undefined && recorded.includes(record.event_id)) return;
+    const next = record.event_id === undefined || cursor === null ? recorded : [...recorded, record.event_id].slice(-MAX_RECORDED_IDS);
+    const sequence = state.last_sequence + 1;
+    this.#replace([
+      ["localServerState", LOCAL_SERVER_STATE_KEY, {...state, last_sequence: sequence}],
+      ["localSubscriptions", subscriptionId, {subscription: saved.subscription, ...(cursor === undefined ? {} : {cursor}), recorded: next}],
+      ["localEvents", String(sequence), record.kind === "event" ? {...record, sequence, subscription_id: subscriptionId}
+        : {kind: "gap", sequence, subscription_id: subscriptionId, reason: record.reason}],
+    ]);
+  }
+
+  saveLocalCursor(subscriptionId: string, cursor: string | null): void {
+    const saved = this.data.localSubscriptions[subscriptionId];
+    if (!saved) throw new Error("This cursor belongs to no saved subscription.");
+    if (saved.cursor !== cursor) this.#replace([["localSubscriptions", subscriptionId, {subscription: saved.subscription, cursor, recorded: []}]]);
+  }
+
+  localEvents(): LocalEventItem[] {return Object.values(this.data.localEvents);}
+
+  get localEventBytes(): number {return this.#localEventBytes;}
+
+  commitLocalEvents(throughSequence: number): void {
+    const confirmed = Object.keys(this.data.localEvents).filter(key => Number(key) <= throughSequence);
+    if (confirmed.length) this.#replace(confirmed.map((key): Replacement => ["localEvents", key, undefined]));
   }
 
   getLocalCall(callId: string): PersistedLocalCall | undefined {
@@ -1066,6 +1169,8 @@ function emptyRunnerState(): RunnerStateData {
     providerAuthentications: {},
     localCalls: {},
     localServerState: {},
+    localSubscriptions: {},
+    localEvents: {},
     exitedSessions: {},
   };
 }

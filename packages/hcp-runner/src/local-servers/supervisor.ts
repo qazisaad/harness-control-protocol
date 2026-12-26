@@ -5,6 +5,7 @@ import {isDeepStrictEqual} from "node:util";
 import {localServerSchema, type LocalServer} from "@harness-control/protocol";
 import type {LocalServerConfig} from "../config/index.js";
 import {redactValue} from "../mcp/redaction.js";
+import {listEventTypes} from "./events.js";
 import {LocalServerSession, type LocalServerStatus} from "./session.js";
 
 const LOG_MAX_BYTES = 1024 * 1024;
@@ -15,6 +16,8 @@ export type LocalServerTiming = {
   maxRestartMs: number;
   /** A server that worked this long starts again from the first wait. */
   stableMs: number;
+  /** How often the event types are read again. MCP has no change notice for them. */
+  eventListMs: number;
 };
 
 export type LocalServerSupervisorOptions = {
@@ -23,7 +26,7 @@ export type LocalServerSupervisorOptions = {
   directory: string;
   runnerVersion: string;
   timing: LocalServerTiming;
-  /** Whether this many bytes of tools still fit in the report beside the other servers. */
+  /** Whether this many bytes of tools and events still fit in the report beside the other servers. */
   catalogFits: (bytes: number) => boolean;
   onChange: () => void;
   onLog: (message: string) => void;
@@ -33,20 +36,28 @@ export type LocalServerSupervisorOptions = {
 export class LocalServerSupervisor {
   readonly #options: LocalServerSupervisorOptions;
   readonly #allowed: ReadonlySet<string> | undefined;
+  readonly #allowedEvents: ReadonlySet<string>;
   readonly #stop = new AbortController();
   #report: LocalServer;
   #session: LocalServerSession | undefined;
   #running: Promise<void> | undefined;
+  #readEvents: () => void = () => undefined;
 
   constructor(options: LocalServerSupervisorOptions) {
     this.#options = options;
     this.#allowed = options.config.allowed_tools ? new Set(options.config.allowed_tools) : undefined;
-    this.#report = {id: options.config.id, label: options.config.label, state: "starting", tools: []};
+    this.#allowedEvents = new Set(options.config.allowed_events);
+    this.#report = {id: options.config.id, label: options.config.label, state: "starting", tools: [], events: []};
   }
 
   get report(): LocalServer {return this.#report;}
-  get catalogBytes(): number {return Buffer.byteLength(JSON.stringify(this.#report.tools));}
+  get catalogBytes(): number {return catalogBytes(this.#report);}
   allows(tool: string): boolean {return !this.#allowed || this.#allowed.has(tool);}
+  allowsEvent(event: string): boolean {return this.#allowedEvents.has(event);}
+  /** The running server while its state is `ready`. */
+  get ready(): LocalServerSession | undefined {return this.#report.state === "ready" ? this.#session : undefined;}
+  /** Reads the event types again; a change arrives as a new report. */
+  refreshEvents(): void {this.#readEvents();}
 
   start(): void {this.#running ??= this.#run();}
 
@@ -57,17 +68,14 @@ export class LocalServerSupervisor {
 
   /** The running server with its sign-in status read just now, or undefined when it cannot take a call. */
   async current(): Promise<LocalServerSession | undefined> {
-    const session = this.#session;
-    if (!session || this.#report.state !== "ready") return undefined;
+    const session = this.ready;
+    if (!session) return undefined;
     try {this.#applyStatus(session, await session.status());} catch (error) {
       if (!(error instanceof Error)) throw error;
       return undefined;
     }
-    return session === this.#session && this.#readyNow() ? session : undefined;
+    return session === this.ready ? session : undefined;
   }
-
-  // A separate read: the state can change while `current` waits.
-  #readyNow(): boolean {return this.#report.state === "ready";}
 
   async #run(): Promise<void> {
     const {minRestartMs, maxRestartMs, stableMs} = this.#options.timing;
@@ -76,7 +84,7 @@ export class LocalServerSupervisor {
       const started = Date.now();
       try {await this.#serve();} catch (error) {
         // The one place where every way a server can fail ends: it is reported, and the server is tried again.
-        const message = this.#safe(error instanceof Error ? error.message : String(error));
+        const message = this.safe(error instanceof Error ? error.message : String(error));
         if (this.#stop.signal.aborted) break;
         this.#update({state: "failed", message, account: undefined});
         this.#options.onLog(`Local server '${this.#options.config.id}': ${message}`);
@@ -94,6 +102,7 @@ export class LocalServerSupervisor {
     const session = await LocalServerSession.open({command: config.command, args: config.args, env: config.env, cwd: config.cwd ?? directory,
       lockPath: join(directory, "process.lock"), onStderr: chunk => this.#log(chunk)}, runnerVersion, this.#stop.signal)
       .catch((error: unknown) => {throw this.#startError(error);});
+    let eventTimer: NodeJS.Timeout | undefined;
     try {
       let fail: (reason: unknown) => void = () => undefined;
       const failed = new Promise<never>((_, reject) => {fail = reject;});
@@ -105,23 +114,29 @@ export class LocalServerSupervisor {
         reads.catch(fail);
         return reads;
       };
-      const readTools = async () => {
-        const tools = await session.tools(this.#allowed);
-        if (!this.#options.catalogFits(Buffer.byteLength(JSON.stringify(tools))))
-          throw new Error("This server's tool list is too large to report. List fewer tools in `allowed_tools`.");
-        this.#update({tools});
+      const updateCatalog = (change: Partial<Pick<LocalServer, "tools" | "events">>) => {
+        if (!this.#options.catalogFits(catalogBytes({...this.#report, ...change})))
+          throw new Error("This server's list of tools and events is too large to report. List fewer in `allowed_tools` and `allowed_events`.");
+        this.#update(change);
       };
+      const readTools = async () => {updateCatalog({tools: await session.tools(this.#allowed)});};
+      const readEvents = async () => {updateCatalog({events: await listEventTypes(session.events, this.#allowedEvents)});};
+      this.#readEvents = () => {void read(readEvents).catch(() => undefined);};
+      if (this.#allowedEvents.size) eventTimer = setInterval(this.#readEvents, this.#options.timing.eventListMs);
       const readStatus = async () => {this.#applyStatus(session, await session.status());};
       await Promise.race([failed, session.ended, (async () => {
         await session.watch({tools: () => {void read(readTools).catch(() => undefined);}, status: () => {void read(readStatus).catch(() => undefined);},
           lost: () => fail(new Error("The server stopped sending updates."))});
         await read(readTools);
+        await read(readEvents);
         this.#session = session;
         await read(readStatus);
       })()]);
       await Promise.race([failed, session.ended]);
       throw new Error(`${session.exitMessage} Its own output is in server.log in this server's folder on the computer.`);
     } finally {
+      clearInterval(eventTimer);
+      this.#readEvents = () => undefined;
       this.#session = undefined;
       await session.close();
     }
@@ -129,7 +144,7 @@ export class LocalServerSupervisor {
 
   #applyStatus(session: LocalServerSession, status: LocalServerStatus): void {
     if (session !== this.#session) return;
-    this.#update({state: status.state, message: status.message === undefined ? undefined : this.#safe(status.message), account: status.account});
+    this.#update({state: status.state, message: status.message === undefined ? undefined : this.safe(status.message), account: status.account});
   }
 
   #update(change: {[K in keyof LocalServer]?: LocalServer[K] | undefined}): void {
@@ -141,7 +156,7 @@ export class LocalServerSupervisor {
   }
 
   /** Apps save and show messages, so neither a credential nor a configured value may be in one. */
-  #safe(message: string): string {
+  safe(message: string): string {
     let text = String(redactValue(message));
     for (const value of Object.values(this.#options.config.env)) if (value.length >= 8) text = text.replaceAll(value, "[redacted]");
     return text.slice(0, 1000) || "The server failed.";
@@ -161,3 +176,5 @@ export class LocalServerSupervisor {
     appendFileSync(path, chunk);
   }
 }
+
+function catalogBytes({tools, events}: Pick<LocalServer, "tools" | "events">): number {return Buffer.byteLength(JSON.stringify([tools, events]));}

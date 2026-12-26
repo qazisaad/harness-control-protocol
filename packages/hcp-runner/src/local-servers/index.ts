@@ -1,31 +1,34 @@
 import {randomUUID} from "node:crypto";
 import {join} from "node:path";
+import {isDeepStrictEqual} from "node:util";
 import {SdkError, SdkErrorCode} from "@modelcontextprotocol/client";
-import type {HcpLocalServersUpdatedPayload, HcpLocalToolCallPayload, LocalToolCallOutcome} from "@harness-control/protocol";
+import type {HcpLocalServersUpdatedPayload, HcpLocalSubscriptionsPayload, HcpLocalToolCallPayload, LocalEventItem, LocalToolCallOutcome} from "@harness-control/protocol";
 import type {LocalServerConfig} from "../config/index.js";
 import {redactValue} from "../mcp/redaction.js";
 import type {RunnerStateStore} from "../state/index.js";
 import {canonicalHash} from "./canonical.js";
+import {LocalEventReader, type LocalEventReaderOptions} from "./events.js";
+import {LocalEventOutbox} from "./outbox.js";
 import type {LocalServerSession} from "./session.js";
-import {LocalServerSupervisor, type LocalServerTiming} from "./supervisor.js";
+import {LocalServerSupervisor} from "./supervisor.js";
 
 const MAX_CATALOG_BYTES = 512 * 1024;
 const MAX_ARGUMENTS_BYTES = 256 * 1024;
 const MAX_RESULT_BYTES = 512 * 1024;
-const DEFAULT_TIMING: LocalServerTiming = {minRestartMs: 1_000, maxRestartMs: 300_000, stableMs: 60_000};
+const DEFAULT_TIMING: LocalEventReaderOptions["timing"] = {minRestartMs: 1_000, maxRestartMs: 300_000, stableMs: 60_000, eventListMs: 60_000, cursorSaveMs: 60_000};
 /** Stays in the receipt when the runner itself stops before the server answered. */
 const INTERRUPTED: LocalToolCallOutcome = {outcome: "unknown", message: "The runner stopped before the server answered."};
 
 export type LocalServersOptions = {
   servers: LocalServerConfig[];
   store: RunnerStateStore;
-  /** The app connection saved calls belong to. */
+  /** The app connection saved calls and events belong to. */
   credentialId: string | undefined;
   /** Holds one private folder per server. */
   directory: string;
   runnerVersion: string;
   onLog: (message: string) => void;
-  timing?: Partial<LocalServerTiming>;
+  timing?: Partial<LocalEventReaderOptions["timing"]>;
 };
 
 /** The same `call_id` arrived with different content. */
@@ -33,11 +36,18 @@ export class LocalCallMismatchError extends Error {
   constructor() {super("This call_id was already used for a different call.");}
 }
 
+/** A known `subscription_id` arrived with different content. */
+export class LocalSubscriptionMismatchError extends Error {
+  constructor(id: string) {super(`The subscription_id '${id}' was already used for a different subscription.`);}
+}
+
 type RunningCall = {payloadHash: string; stop: AbortController; outcome: Promise<LocalToolCallOutcome>};
 
-/** MCP servers this runner keeps running for the app, and the one saved answer for every call to them. */
+/** MCP servers this runner keeps running for the app, the one saved answer for every call to them, and their saved events. */
 export class LocalServers {
   readonly #servers = new Map<string, LocalServerSupervisor>();
+  readonly #readers = new Map<string, LocalEventReader>();
+  readonly #outbox: LocalEventOutbox;
   readonly #store: RunnerStateStore;
   readonly #stateId: string;
   readonly #running = new Map<string, RunningCall>();
@@ -46,16 +56,25 @@ export class LocalServers {
   constructor(options: LocalServersOptions) {
     this.#store = options.store;
     this.#stateId = options.store.openLocalServerState(options.credentialId, {create: options.servers.length > 0}) ?? randomUUID();
-    for (const config of options.servers) this.#servers.set(config.id, new LocalServerSupervisor({config,
-      directory: join(options.directory, config.id), runnerVersion: options.runnerVersion, onLog: options.onLog,
-      timing: {...DEFAULT_TIMING, ...options.timing},
-      catalogFits: bytes => [...this.#servers].reduce((sum, [id, server]) => id === config.id ? sum : sum + server.catalogBytes, bytes) <= MAX_CATALOG_BYTES,
-      onChange: () => {for (const listener of this.#listeners) listener();}}));
+    this.#outbox = new LocalEventOutbox(options.store);
+    const timing = {...DEFAULT_TIMING, ...options.timing};
+    const changed = () => {for (const listener of this.#listeners) listener();};
+    for (const config of options.servers) {
+      const server = new LocalServerSupervisor({config, timing,
+        directory: join(options.directory, config.id), runnerVersion: options.runnerVersion, onLog: options.onLog,
+        catalogFits: bytes => [...this.#servers].reduce((sum, [id, server]) => id === config.id ? sum : sum + server.catalogBytes, bytes) <= MAX_CATALOG_BYTES,
+        onChange: () => {reader.sync(); changed();}});
+      const reader = new LocalEventReader({server, store: options.store, outbox: this.#outbox, timing, onChange: changed});
+      this.#servers.set(config.id, server);
+      this.#readers.set(config.id, reader);
+    }
   }
 
   start(): void {for (const server of this.#servers.values()) server.start();}
 
   async close(): Promise<void> {
+    // First, so nothing is recorded once the state file is closed.
+    for (const reader of this.#readers.values()) reader.close();
     await Promise.all([...this.#servers.values()].map(server => server.close()));
     await Promise.allSettled([...this.#running.values()].map(call => call.outcome));
   }
@@ -65,9 +84,31 @@ export class LocalServers {
     return () => {this.#listeners.delete(listener);};
   }
 
-  report(): HcpLocalServersUpdatedPayload {
-    return {state_id: this.#stateId, servers: [...this.#servers.values()].map(server => server.report)};
+  /** Event fields are only for an app that asked for events. */
+  report({events}: {events: boolean} = {events: false}): HcpLocalServersUpdatedPayload {
+    return {state_id: this.#stateId, servers: [...this.#servers].map(([id, {report: {events: types = [], ...report}}]) =>
+      events ? {...report, events: types, rejected_subscriptions: this.#readers.get(id)?.rejected ?? []} : report)};
   }
+
+  /** Saves the full set of wanted events, and starts and stops reading to match. */
+  subscribeEvents({items}: HcpLocalSubscriptionsPayload): void {
+    for (const item of items) {
+      const saved = this.#store.localSubscription(item.subscription_id);
+      if (saved && !isDeepStrictEqual(saved.subscription, item)) throw new LocalSubscriptionMismatchError(item.subscription_id);
+    }
+    // Without the server there is nothing to read. The app sends the set again when the server is there.
+    this.#store.setLocalSubscriptions(items.filter(item => this.#servers.has(item.server_id) || this.#store.localSubscription(item.subscription_id)));
+    for (const reader of this.#readers.values()) reader.sync();
+    this.#outbox.release();
+    for (const listener of this.#listeners) listener();
+  }
+
+  onEvent(listener: () => void): () => void {return this.#outbox.subscribe(listener);}
+
+  /** The oldest unconfirmed events that fit in one message; empty when there are none. */
+  nextEvents(): LocalEventItem[] {return this.#outbox.next();}
+
+  commitEvents(throughSequence: number): void {this.#outbox.commit(throughSequence);}
 
   hasRunningCalls(): boolean {return this.#running.size > 0;}
 

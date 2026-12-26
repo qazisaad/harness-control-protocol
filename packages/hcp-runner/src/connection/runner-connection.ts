@@ -14,6 +14,7 @@ import {
   HCP_COMMITTED_EVENT_CURSOR_CAPABILITY,
   HCP_PROVIDER_AUTHENTICATION_CAPABILITY,
   HCP_LOCAL_SERVERS_CAPABILITY,
+  HCP_LOCAL_SERVER_EVENTS_CAPABILITY,
   createHcpEnvelope,
   parseHcpEnvelope,
   parseJsonHcpMessage,
@@ -44,7 +45,7 @@ import { MachineHealthReporter, MachineHealthSampler } from "../host/machine-hea
 import { withWorkspaceGit } from "../workspaces/git.js";
 import { LocalActionDispatcher, localActionHasEffect, type LocalActionDispatchOutcome } from "../local-actions/dispatcher.js";
 import { LocalCapabilityExecutor } from "../local-actions/executors.js";
-import { LocalCallMismatchError, LocalServers } from "../local-servers/index.js";
+import { LocalCallMismatchError, LocalServers, LocalSubscriptionMismatchError } from "../local-servers/index.js";
 import type {
   PersistedCommandReceipt,
   PersistedLocalActionReceipt,
@@ -128,6 +129,8 @@ export type RunnerConnectionOptions = {
 
 /** As long as one pairing or token request may take. */
 const HANDSHAKE_TIMEOUT_MS = 15_000;
+/** Events that arrive close together wake a sleeping connection once and travel in one message. */
+const EVENT_WAKE_DELAY_MS = 1_000;
 
 export class RunnerConnection {
   readonly #config: RunnerConfig;
@@ -177,7 +180,13 @@ export class RunnerConnection {
   readonly #localServers: LocalServers;
   #unsubscribeLocalServers: (() => void) | undefined;
   /** What the host was last told on this connection; absent when it did not ask for local servers. */
-  #publishedLocalServers: { json: string } | undefined;
+  #publishedLocalServers: { json: string; events: boolean } | undefined;
+  #unsubscribeLocalEvents: (() => void) | undefined;
+  /** The last sequence of the one events message the host has not confirmed on this connection. */
+  #unconfirmedEvents: number | undefined;
+  /** The host took events when it was last connected, so a new one may wake a sleeping connection. */
+  #hostTakesEvents = false;
+  #eventWakeTimer: NodeJS.Timeout | undefined;
 
   constructor(options: RunnerConnectionOptions) {
     this.#config = options.config;
@@ -238,6 +247,7 @@ export class RunnerConnection {
         this.#onLog(error instanceof Error ? error.message : "Could not publish the provider login change."));});
     });
     this.#unsubscribeLocalServers ??= this.#localServers.subscribe(() => this.#publishLocalServers());
+    this.#unsubscribeLocalEvents ??= this.#localServers.onEvent(() => this.#deliverOrWake());
     this.#localServers.start();
     this.#subscribeDemand();
     await this.#openSocket();
@@ -281,6 +291,7 @@ export class RunnerConnection {
         this.#socket = undefined;
         this.#accepted = false;
         this.#publishedLocalServers = undefined;
+        this.#unconfirmedEvents = undefined;
       }
       this.#stopHeartbeat();
       this.#onLog("Runner disconnected from control plane.");
@@ -313,6 +324,8 @@ export class RunnerConnection {
     this.#unsubscribeEvents?.(); this.#unsubscribeEvents = undefined;
     this.#unsubscribeAuthentication?.(); this.#unsubscribeAuthentication = undefined;
     this.#unsubscribeLocalServers?.(); this.#unsubscribeLocalServers = undefined;
+    this.#unsubscribeLocalEvents?.(); this.#unsubscribeLocalEvents = undefined;
+    clearTimeout(this.#eventWakeTimer); this.#eventWakeTimer = undefined;
     try {
       const closed = await Promise.allSettled([this.#localServers.close(),
         this.#accountUsage.close().then(() => this.#harnessSessions.close())]);
@@ -351,7 +364,7 @@ export class RunnerConnection {
         "worktree_cleanup_v1",
         "mcp_streamable_http",
         ...(this.#config.restricted_export ? ["restricted_api_export_v1"] :
-          ["local_filesystem", "local_git", "local_shell", "local_dev_server", HCP_LOCAL_SERVERS_CAPABILITY]),
+          ["local_filesystem", "local_git", "local_shell", "local_dev_server", HCP_LOCAL_SERVERS_CAPABILITY, HCP_LOCAL_SERVER_EVENTS_CAPABILITY]),
         "durable_at_least_once",
         "session_snapshots",
         "machine_health",
@@ -454,6 +467,10 @@ export class RunnerConnection {
       case "host.local_servers.cancel":
         await this.#handleLocalCall(envelope);
         return;
+      case "host.local_servers.subscribe":
+      case "host.local_servers.events_committed":
+        this.#handleLocalEvents(envelope);
+        return;
       case "harness.session.start":
         await this.#handleCommand(envelope, (message) => this.#handleSessionStart(message));
         return;
@@ -507,6 +524,7 @@ export class RunnerConnection {
       case "host.replay.unavailable":
       case "host.local_servers.updated":
       case "host.local_servers.call_result":
+      case "host.local_servers.events":
       case "harness.session.snapshot":
       case "harness.conversation.result":
       case "local.action.response":
@@ -533,9 +551,11 @@ export class RunnerConnection {
     // as it would on a connection that never closed. Probing every agent takes seconds, and the work
     // that woke this runner waits for this message.
     const known = this.#providerStatuses;
+    this.#hostTakesEvents = envelope.payload.local_server_events === true && !this.#config.restricted_export;
     if (envelope.payload.local_servers && !this.#config.restricted_export) {
-      this.#publishedLocalServers = { json: "" };
+      this.#publishedLocalServers = { json: "", events: this.#hostTakesEvents };
       this.#publishLocalServers();
+      this.#sendLocalEvents();
     }
     this.#publishAuthentication = envelope.payload.provider_authentication === true;
     if (known) await this.#publishCapabilities();
@@ -869,10 +889,51 @@ export class RunnerConnection {
     }
   }
 
+  #handleLocalEvents(envelope: Extract<HcpMessage, { type: "host.local_servers.subscribe" | "host.local_servers.events_committed" }>): void {
+    if (!this.#publishedLocalServers?.events) {
+      this.#sendNack(envelope.id, { code: "local_server_events_not_enabled", message: "Accept the host with local_server_events before subscribing to events.", retryable: false });
+      return;
+    }
+    if (envelope.type === "host.local_servers.subscribe") {
+      try {this.#localServers.subscribeEvents(envelope.payload);} catch (error: unknown) {
+        this.#sendNack(envelope.id, error instanceof LocalSubscriptionMismatchError
+          ? { code: "duplicate_subscription_payload_mismatch", message: error.message, retryable: false } : toHcpError(error));
+        return;
+      }
+      this.#sendAck(envelope.id, false);
+      return;
+    }
+    const sent = this.#unconfirmedEvents;
+    if (sent === undefined) return;
+    // Never past what this connection was sent, so no confirmation can drop an event the host has not seen.
+    this.#localServers.commitEvents(Math.min(envelope.payload.through_sequence, sent));
+    if (envelope.payload.through_sequence < sent) return;
+    this.#unconfirmedEvents = undefined;
+    this.#sendLocalEvents();
+  }
+
+  /** One message at a time; the confirmation of it sends the next. */
+  #sendLocalEvents(): void {
+    if (!this.#publishedLocalServers?.events || this.#unconfirmedEvents !== undefined || !this.#accepted || this.#socket?.readyState !== WebSocket.OPEN) return;
+    const items = this.#localServers.nextEvents(), last = items.at(-1);
+    if (!last) return;
+    this.#unconfirmedEvents = last.sequence;
+    this.#send(createHcpEnvelope("host.local_servers.events", { items }));
+  }
+
+  /** A connection that is lost or still opening sends what is saved once the host accepts it. */
+  #deliverOrWake(): void {
+    if (!this.#idle) this.#sendLocalEvents();
+    else if (this.#hostTakesEvents) this.#eventWakeTimer ??= setTimeout(() => {
+      this.#eventWakeTimer = undefined;
+      this.#wakeFromIdle();
+    }, EVENT_WAKE_DELAY_MS);
+  }
+
   #publishLocalServers(): void {
     const published = this.#publishedLocalServers;
     if (!published || !this.#accepted || this.#socket?.readyState !== WebSocket.OPEN) return;
-    const report = this.#localServers.report();
+    const report = this.#localServers.report({ events: published.events });
     const json = JSON.stringify(report);
     if (json === published.json) return;
     published.json = json;
@@ -937,7 +998,7 @@ export class RunnerConnection {
 
   #checkIdle(): void {
     const pending = [...this.#commandRecords.values(), ...this.#localActionRecords.values()].some(record => record.outcome === "pending");
-    if (!this.#accepted || !this.#demandReady || this.#demandPending || this.#messageTasks || pending || this.#harnessSessions.hasActiveWork()) {this.#lastActivity = Date.now(); return;}
+    if (!this.#accepted || !this.#demandReady || this.#demandPending || this.#messageTasks || this.#unconfirmedEvents !== undefined || pending || this.#harnessSessions.hasActiveWork()) {this.#lastActivity = Date.now(); return;}
     if (Date.now() - this.#lastActivity < this.#idleMs) return;
     this.#idle = true;
     this.#stopReconnect(); this.#stopHeartbeat();
