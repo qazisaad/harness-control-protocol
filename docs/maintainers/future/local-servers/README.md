@@ -220,7 +220,7 @@ A subscription that is not rejected is active whenever its server is `ready`. Th
    - after a runner restart, a receipt that was never replaced is `unknown`.
 
    The same ID with different content is refused. A saved `cancelled` answers any content.
-2. For a new call, check in this order: permission, readiness, tool revision, account, size of the arguments and `not_after`. A refusal is `not_sent`, and is saved too. An unknown server is `not_allowed`. The server checks what the arguments contain; its answer is `completed` with `is_error`.
+2. For a new call, check in this order: permission, readiness, tool revision, account, size of the arguments and `not_after`. A refusal is `not_sent`, and is saved too. An unknown server is `not_allowed`. A server that is still `starting` gets time until `not_after` before the readiness check; the call can be cancelled meanwhile, and stopping the runner saves no receipt for it. The server checks what the arguments contain; its answer is `completed` with `is_error`.
 3. Save the receipt as `unknown`, then call the server.
 4. Replace the receipt with the real outcome, then send it.
 5. A timeout, a server crash or an MCP protocol error after step 3 is `unknown`. The runner never retries a call.

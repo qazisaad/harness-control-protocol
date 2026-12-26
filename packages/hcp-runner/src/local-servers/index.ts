@@ -52,6 +52,7 @@ export class LocalServers {
   readonly #stateId: string;
   readonly #running = new Map<string, RunningCall>();
   readonly #listeners = new Set<() => void>();
+  #closing = false;
 
   constructor(options: LocalServersOptions) {
     this.#store = options.store;
@@ -73,6 +74,7 @@ export class LocalServers {
   start(): void {for (const server of this.#servers.values()) server.start();}
 
   async close(): Promise<void> {
+    this.#closing = true;
     // First, so nothing is recorded once the state file is closed.
     for (const reader of this.#readers.values()) reader.close();
     await Promise.all([...this.#servers.values()].map(server => server.close()));
@@ -143,10 +145,16 @@ export class LocalServers {
   async #execute(payload: HcpLocalToolCallPayload, payloadHash: string, stop: AbortSignal): Promise<LocalToolCallOutcome> {
     const save = (outcome: LocalToolCallOutcome) => {this.#store.saveLocalCall(payload.call_id, {payloadHash, outcome}); return outcome;};
     const server = this.#servers.get(payload.server_id);
+    // A runner that just started takes calls before its servers are up.
+    await server?.started(Date.parse(payload.not_after), stop);
     const session = await server?.current();
     // Nothing waits between these checks and the call, so what they prove is still true when the server receives it.
     const refusal = refuse(payload, server, session, stop);
-    if (refusal || !session) return save({outcome: "not_sent", reason_code: refusal ?? "not_ready"});
+    if (refusal || !session) {
+      const outcome: LocalToolCallOutcome = {outcome: "not_sent", reason_code: refusal ?? "not_ready"};
+      // Stopping the runner decides nothing: the app asks again, and the next runner can still make the call.
+      return this.#closing && outcome.reason_code === "not_ready" ? outcome : save(outcome);
+    }
     save(INTERRUPTED);
     return save(await send(session, payload, stop));
   }

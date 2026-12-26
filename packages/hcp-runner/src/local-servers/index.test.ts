@@ -192,6 +192,37 @@ describe("local tool calls", {concurrency: 2}, () => {
     });
   });
 
+  test("a call that arrives while its server starts waits for it, and can still be cancelled or run out of time", async () => {
+    let revision = "";
+    await running({}, async ({ready, server}) => {await ready(); revision = server().tools.find(tool => tool.name === "act")!.revision;});
+    await running({}, async ({local, server, payload, lines}) => {
+      assert.equal(server().state, "starting");
+      const call = local.call(payload({tool_revision: revision}));
+      const cancelled = payload({tool_revision: revision}), stopped = local.call(cancelled);
+      assert.deepEqual(await local.cancel(cancelled.call_id), refused("cancelled"));
+      assert.deepEqual(await stopped, refused("cancelled"));
+      assert.deepEqual(await local.call(payload({tool_revision: revision, not_after: new Date(Date.now() + 1).toISOString()})), refused("not_ready"));
+      assert.equal(server().state, "starting");
+      assert.equal((await call).outcome, "completed");
+      assert.equal(lines("calls.log").length, 1);
+    });
+  });
+
+  test("stopping the runner while a call waits for its server leaves the call open for the next runner", async () => {
+    const store = new MemoryRunnerStateStore();
+    let call!: HcpLocalToolCallPayload;
+    await running({}, async ({ready, payload}) => {await ready(); call = payload({call_id: "waits"});});
+    const first = create({store});
+    first.local.start();
+    const outcome = first.local.call(call);
+    await first.local.close();
+    assert.deepEqual(await outcome, refused("not_ready"));
+    await running({store}, async ({local, lines}) => {
+      assert.equal((await local.call(call)).outcome, "completed");
+      assert.equal(lines("calls.log").length, 1);
+    });
+  });
+
   test("another app connection gets a new state and none of the earlier outcomes", async () => {
     const store = new MemoryRunnerStateStore();
     let state = "";

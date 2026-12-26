@@ -50,6 +50,8 @@ export class LocalServerTransport implements Transport {
     const {command, args, env, cwd, lockPath, onStderr} = this.#options;
     const lock = await takeProcessLock(lockPath);
     try {
+      // Stopped while it waited for the lock, when there was no process to stop yet.
+      if (this.#stopping) throw new Error("The server was stopped before it started.");
       const child = spawn(command, args, {cwd, env: {...getDefaultEnvironment(), ...env}, shell: false, windowsHide: true,
         // Its own group, so launchers such as npx and uv stop together with the server they start,
         // and Ctrl+C in the runner's terminal does not cut a running call short.
@@ -81,8 +83,9 @@ export class LocalServerTransport implements Transport {
   /** Resolves when the process has ended. */
   async close(): Promise<void> {
     const child = this.#child;
-    if (!child || this.#exited) return;
+    if (this.#exited) return;
     this.#stopping = true;
+    if (!child) return;
     child.stdin!.end();
     for (const signal of ["SIGTERM", "SIGKILL"] as const) {
       if (await this.#endsWithin(STOP_STEP_MS)) return;

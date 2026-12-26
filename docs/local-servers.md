@@ -90,7 +90,7 @@ const result = await host.callLocalTool({
 | `tool_changed` | The tool is gone, or its description or arguments changed since you read them |
 | `account_changed` | Another account is signed in, or the server does not report one |
 | `not_allowed` | The owner does not allow this tool, or there is no such server |
-| `not_ready` | The server is starting, needs setup or failed |
+| `not_ready` | The server needs setup or failed, or was still starting when `not_after` passed |
 | `too_late` | `not_after` had passed |
 | `cancelled` | You cancelled it before it started |
 | `invalid_arguments` | The arguments are over 256 KiB. The server itself checks what they contain |

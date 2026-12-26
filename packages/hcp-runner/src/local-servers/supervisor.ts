@@ -42,6 +42,8 @@ export class LocalServerSupervisor {
   #session: LocalServerSession | undefined;
   #running: Promise<void> | undefined;
   #readEvents: () => void = () => undefined;
+  #endStart!: () => void;
+  readonly #started = new Promise<void>(resolve => {this.#endStart = resolve;});
 
   constructor(options: LocalServerSupervisorOptions) {
     this.#options = options;
@@ -63,7 +65,17 @@ export class LocalServerSupervisor {
 
   async close(): Promise<void> {
     this.#stop.abort();
+    this.#endStart();
     await this.#running;
+  }
+
+  /** Waits while the server has not said yet whether it works, at most until `deadline`. */
+  async started(deadline: number, signal: AbortSignal): Promise<void> {
+    if (this.#report.state !== "starting") return;
+    const timer = new AbortController();
+    const aborted = delay(Math.max(0, deadline - Date.now()), undefined, {signal: AbortSignal.any([signal, timer.signal])}).catch(() => undefined);
+    await Promise.race([this.#started, aborted]);
+    timer.abort();
   }
 
   /** The running server with its sign-in status read just now, or undefined when it cannot take a call. */
@@ -152,6 +164,7 @@ export class LocalServerSupervisor {
     const next = localServerSchema.parse({...rest, ...(message ? {message} : {}), ...(account ? {account} : {})});
     if (isDeepStrictEqual(next, this.#report)) return;
     this.#report = next;
+    if (next.state !== "starting") this.#endStart();
     this.#options.onChange();
   }
 
