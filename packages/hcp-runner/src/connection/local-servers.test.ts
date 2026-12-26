@@ -172,6 +172,17 @@ test("the connection stays open while a server is still starting", async () => {
   } finally {await host.close();}
 });
 
+test("after reporting a change the connection stays open long enough for the host to answer", async () => {
+  const host = await connected({local_servers: true}, {}, 1);
+  try {
+    await host.next(() => reports(host.received).find(server => server.state === "ready"));
+    const ready = Date.now();
+    await host.next(() => host.closes[0]);
+    // The idle time is 300 ms; the clock of the last check before "ready" may not count.
+    assert.ok(Date.now() - ready >= 290, `closed after ${Date.now() - ready} ms`);
+  } finally {await host.close();}
+});
+
 test("a sleeping connection wakes for events, sends those of one second together, and sleeps again only after the confirmation", async () => {
   const host = await connected(taking);
   try {
@@ -192,6 +203,17 @@ test("a sleeping connection wakes for events, sends those of one second together
     assert.equal(await host.next(() => host.closes[1]), 4001);
     assert.equal(host.connections(), 2);
     assert.equal(eventMessages(host.received).length, 1);
+  } finally {await host.close();}
+});
+
+test("an event with half an emoji reaches the host as text that every language can read", async () => {
+  const host = await connected(taking);
+  try {
+    await subscribed(host);
+    host.happen("cut " + "😀".slice(0, 1));
+    const [item] = (await host.next(() => eventMessages(host.received)[0])).payload.items;
+    assert.ok(item?.kind === "event");
+    assert.deepEqual([item.event_id, item.data], ["cut \ufffd", {text: "cut \ufffd"}]);
   } finally {await host.close();}
 });
 

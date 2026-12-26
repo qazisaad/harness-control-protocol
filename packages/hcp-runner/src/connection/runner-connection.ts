@@ -45,6 +45,7 @@ import { MachineHealthReporter, MachineHealthSampler } from "../host/machine-hea
 import { withWorkspaceGit } from "../workspaces/git.js";
 import { LocalActionDispatcher, localActionHasEffect, type LocalActionDispatchOutcome } from "../local-actions/dispatcher.js";
 import { LocalCapabilityExecutor } from "../local-actions/executors.js";
+import { wireText } from "./wire-text.js";
 import { LocalCallMismatchError, LocalServers, LocalSubscriptionMismatchError } from "../local-servers/index.js";
 import type {
   PersistedCommandReceipt,
@@ -949,6 +950,8 @@ export class RunnerConnection {
     if (json === published.json) return;
     published.json = json;
     this.#send(createHcpEnvelope("host.local_servers.updated", report));
+    // The host often answers a change, for example with the events it wants. Falling asleep now would lose the answer.
+    this.#lastActivity = Date.now();
   }
 
   /** Reports an agent that was installed, updated, signed out or removed since `known` was observed. */
@@ -1113,7 +1116,7 @@ export class RunnerConnection {
       throw new Error("Runner is not connected to the control plane.");
     }
 
-    this.#socket.send(JSON.stringify(envelope));
+    this.#socket.send(wireText(envelope));
   }
 
   #sendEventIfConnected(event: HcpHarnessEventPayload): void {
@@ -1122,7 +1125,7 @@ export class RunnerConnection {
       return;
     }
     if (event.sequence <= (this.#lastSentEvent.get(event.session_id) ?? 0)) return;
-    this.#socket.send(JSON.stringify(createHcpEnvelope("harness.event", event)));
+    this.#socket.send(wireText(createHcpEnvelope("harness.event", event)));
     this.#lastSentEvent.set(event.session_id, event.sequence);
   }
 

@@ -1,3 +1,4 @@
+import { wireText } from "./wire-text.js";
 import { readFileSync } from "node:fs";
 import {
   HCP_MESSAGE_MAX_ENCODED_BYTES,
@@ -63,7 +64,7 @@ export function createLocalHcpConnection(options: LocalHcpTransportOptions): Loc
 
   const emit = (message: HcpMessage): void => {
     if (closed) return;
-    sendToHost(JSON.stringify(message));
+    sendToHost(wireText(message));
   };
 
   const emitEvent = (event: HcpHarnessEventPayload): void => {
