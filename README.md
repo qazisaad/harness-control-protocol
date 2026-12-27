@@ -71,7 +71,7 @@ The runner is the local trust boundary. It advertises what is available, accepts
 | `demo/quickstart` | Browser-based quickstart control plane for local actions, provider turns, and sample MCP attachment flow. |
 | `examples` | Ordered examples, from one turn to adapters; see the [examples index](examples/README.md). `examples/package-checks` holds the per-feature release fixtures. |
 | `docs` | User documentation; see the [docs index](docs/README.md). `docs/releases` has release notes, `docs/maintainers` has maintainer notes. |
-| `skills` | Installable skills for AI coding agents that build something for HCP. |
+| `skills` | Installable skills for AI coding agents that build something for HCP. `.claude/skills` (Claude Code) and `.agents/skills` (Codex, Antigravity) are links to it, so edit a skill only here. |
 | `llms.txt` | A short integration guide for AI coding agents. |
 | `CONTRIBUTING.md` | Development setup, validation, and pull request expectations. |
 | `SECURITY.md` | Security boundary and vulnerability reporting policy. |
