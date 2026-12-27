@@ -164,6 +164,8 @@ A sleeping runner connects by itself when an event arrives or the state of a ser
 
 ## For server authors
 
+Using an AI coding agent? Give it the [`hcp-local-server` skill](../skills/hcp-local-server/SKILL.md): `npx skills add qazisaad/harness-control-protocol --skill hcp-local-server`. Its [check script](../skills/hcp-local-server/scripts/check-local-server.mjs) uses a server as the runner does, and works without a runner or an app.
+
 Any stdio MCP server works for tools. To report sign-in, offer one resource, `hcp://local-server/status`:
 
 ```json
@@ -186,6 +188,7 @@ To send events, use [MCP Events](https://github.com/modelcontextprotocol/ext-eve
 
 - Give each event an `eventId` that stays the same when it is sent again.
 - Support a cursor. Without one, events are lost while the server or the runner is down, and the app sees a gap.
+- When events before the ones you return may be missing, for example because the service keeps no history, return `truncated: true`. The app sees a gap.
 - A cursor belongs to one account. Refuse it while another account is signed in, and never answer it with that account's events. Then nobody's messages are mixed up when two people use one computer.
 - Leave out what the account sent itself, or offer an argument that does. An app that answers messages could otherwise answer itself.
 - Refuse a subscription with a clear reason. The app shows it, so it must hold no secret.

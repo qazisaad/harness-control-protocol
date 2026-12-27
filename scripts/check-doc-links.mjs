@@ -18,7 +18,10 @@ const anchors = (path) => new Set([...readFileSync(path, "utf8").matchAll(/^#{1,
 const broken = [];
 for (const file of markdown(root)) {
   const text = readFileSync(file, "utf8").replace(/```[\s\S]*?```/g, "");
-  for (const [, target] of text.matchAll(/\]\(([^)\s]+)\)/g)) {
+  for (const [, link] of text.matchAll(/\]\(([^)\s]+)\)/g)) {
+    // An installed skill is read outside this repository, so it links here by address.
+    const own = link.match(/^https:\/\/(?:github\.com\/qazisaad\/harness-control-protocol\/blob|raw\.githubusercontent\.com\/qazisaad\/harness-control-protocol)\/main\/(.+)$/);
+    const target = own ? relative(dirname(file), join(root, own[1])) : link;
     if (/^[a-z]+:/i.test(target) || target.startsWith("mailto:")) continue;
     const [path, anchor] = target.split("#");
     const resolved = path ? resolve(dirname(file), path) : file;

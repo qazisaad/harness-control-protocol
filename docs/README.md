@@ -24,6 +24,11 @@ You write the server side, the *control plane*. HCP gives you the protocol, a Ty
 4. [Installing coding agents](provider-setup.md): install the tested Claude Code, Codex or OpenCode version, and whether your app may do it.
 5. [Provider support](native-providers.md): what each coding agent can do.
 
+### I'm making a program on my computer available to an app
+
+1. [Local servers](local-servers.md): the settings, and what a server must do.
+2. The [`hcp-local-server` skill](../skills/hcp-local-server/SKILL.md): lets your AI coding agent build, check and connect one.
+
 ### I'm adding a new coding agent (adapter)
 
 1. [Architecture](architecture.md): the runner's boundaries.

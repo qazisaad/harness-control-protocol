@@ -32,6 +32,7 @@ Packages: `@harness-control/protocol` (types, Zod and JSON Schemas, event reduce
 - [Reliability and snapshots](docs/reliability-and-snapshots.md): delivery, cursors and replay
 - [Provider support](docs/native-providers.md): generated capability tables
 - [Installing coding agents](docs/provider-setup.md): `hcp-runner providers install|update|status`, remote setup policy and `setupProvider`
+- [Local servers](docs/local-servers.md): MCP servers the runner keeps running for an app. To build one, use the [skill](skills/hcp-local-server/SKILL.md)
 
 ## Code
 

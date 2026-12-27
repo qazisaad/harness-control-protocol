@@ -25,6 +25,7 @@ Read the [docs index](docs/README.md), which has a path for each reader:
 | --- | --- |
 | Building an app that uses HCP | [Concepts](docs/concepts.md), then [build a control plane in an afternoon](docs/control-plane/tutorial.md) |
 | Connecting your own machine | [Runner README](packages/hcp-runner/README.md) |
+| Making a program on your computer available to an app | [Local servers](docs/local-servers.md) and the [skill for AI coding agents](skills/hcp-local-server/SKILL.md) |
 | Adding a new coding agent | [Architecture](docs/architecture.md) and the [custom harness example](examples/custom-harness.ts) |
 | Changing the protocol | [Compatibility policy](docs/compatibility.md) |
 
@@ -70,6 +71,7 @@ The runner is the local trust boundary. It advertises what is available, accepts
 | `demo/quickstart` | Browser-based quickstart control plane for local actions, provider turns, and sample MCP attachment flow. |
 | `examples` | Ordered examples, from one turn to adapters; see the [examples index](examples/README.md). `examples/package-checks` holds the per-feature release fixtures. |
 | `docs` | User documentation; see the [docs index](docs/README.md). `docs/releases` has release notes, `docs/maintainers` has maintainer notes. |
+| `skills` | Installable skills for AI coding agents that build something for HCP. |
 | `llms.txt` | A short integration guide for AI coding agents. |
 | `CONTRIBUTING.md` | Development setup, validation, and pull request expectations. |
 | `SECURITY.md` | Security boundary and vulnerability reporting policy. |
